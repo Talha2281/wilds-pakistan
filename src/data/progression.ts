@@ -5,14 +5,25 @@ import { UPGRADE_CATALOG, VEHICLES, getUpgradeCost } from './vehicles';
 
 const PROG_KEY = 'wild_pakistan_progression_v1';
 
+export const BIOME_PROGRESSION_ORDER: BiomeId[] = [
+  'ziarat_juniper',
+  'northern_mountains',
+  'deosai_plateau',
+  'indus_river',
+  'thar_desert',
+];
+
 export interface BiomeBestRecord {
   bestScore: number;
   bestDistanceMeters: number;
+  bestStars?: number;
 }
 
 export interface ProgressionState {
   xp: number;
   coins: number;
+  runsCompleted: number;
+  unlockedBiomes: BiomeId[];
   equippedSkins: Partial<Record<AnimalId, string>>;
   selectedVehicle: VehicleId;
   unlockedVehicles: VehicleId[];
@@ -43,6 +54,8 @@ const DEFAULT_UPGRADES: Record<UpgradeId, number> = {
 const DEFAULT_PROG: ProgressionState = {
   xp: 0,
   coins: 100,
+  runsCompleted: 0,
+  unlockedBiomes: ['ziarat_juniper'],
   equippedSkins: {},
   selectedVehicle: 'jeep',
   unlockedVehicles: ['jeep'],
@@ -81,9 +94,21 @@ export function loadProgression(): ProgressionState {
       parsed.selectedVehicle && unlockedVehicles.includes(parsed.selectedVehicle)
         ? parsed.selectedVehicle
         : 'jeep';
+    const validBiomes = new Set<BiomeId>(BIOME_PROGRESSION_ORDER);
+    const unlockedBiomes: BiomeId[] = Array.isArray(parsed.unlockedBiomes)
+      ? Array.from(
+          new Set<BiomeId>([
+            'ziarat_juniper',
+            ...parsed.unlockedBiomes.filter((b): b is BiomeId => validBiomes.has(b as BiomeId)),
+          ]),
+        )
+      : ['ziarat_juniper'];
+
     return {
       xp: Math.max(0, Number(parsed.xp) || 0),
       coins: parsed.coins != null ? Math.max(0, Number(parsed.coins) || 0) : DEFAULT_PROG.coins,
+      runsCompleted: Math.max(0, Number(parsed.runsCompleted) || 0),
+      unlockedBiomes,
       equippedSkins: parsed.equippedSkins ?? {},
       selectedVehicle,
       unlockedVehicles,
@@ -224,14 +249,46 @@ export function purchaseUpgrade(upgradeId: UpgradeId): {
   return { ok: true, state: st };
 }
 
+export function isBiomeUnlockedInExpedition(
+  biomeId: BiomeId,
+  state: ProgressionState,
+  dailyBiomeId?: BiomeId,
+): boolean {
+  if (dailyBiomeId && biomeId === dailyBiomeId) return true;
+  return state.unlockedBiomes.includes(biomeId);
+}
+
+export function getNextUnlockTarget(state: ProgressionState): {
+  vehicleId: VehicleId;
+  name: string;
+  unlockCoins: number;
+  coinsRemaining: number;
+} | null {
+  const order: VehicleId[] = ['bike', 'rally_car', 'boat', 'atv', 'expedition_truck'];
+  for (const id of order) {
+    if (!state.unlockedVehicles.includes(id)) {
+      const spec = VEHICLES[id];
+      return {
+        vehicleId: id,
+        name: spec.name,
+        unlockCoins: spec.unlockCoins,
+        coinsRemaining: Math.max(0, spec.unlockCoins - state.coins),
+      };
+    }
+  }
+  return null;
+}
+
 export function awardExpeditionRewards(params: {
   xpDelta: number;
   coinsDelta: number;
   biomeId?: BiomeId;
   score?: number;
   distanceMeters?: number;
+  starsEarned?: number;
+  victory?: boolean;
   goldenSpecies?: string[];
-}): ProgressionState {
+}): ProgressionState & { newlyUnlockedBiome?: BiomeId } {
   const st = loadProgression();
   st.xp = Math.max(0, st.xp + Math.round(params.xpDelta));
   st.coins = Math.max(0, st.coins + Math.round(params.coinsDelta));
@@ -240,15 +297,33 @@ export function awardExpeditionRewards(params: {
       new Set([...st.goldenSpeciesFound, ...params.goldenSpecies]),
     );
   }
+  let newlyUnlockedBiome: BiomeId | undefined;
   if (params.biomeId) {
-    const prev = st.bestByBiome[params.biomeId] ?? { bestScore: 0, bestDistanceMeters: 0 };
+    const prev = st.bestByBiome[params.biomeId] ?? {
+      bestScore: 0,
+      bestDistanceMeters: 0,
+      bestStars: 0,
+    };
     st.bestByBiome[params.biomeId] = {
       bestScore: Math.max(prev.bestScore, Math.round(params.score ?? 0)),
       bestDistanceMeters: Math.max(prev.bestDistanceMeters, Math.round(params.distanceMeters ?? 0)),
+      bestStars: Math.max(prev.bestStars ?? 0, Math.round(params.starsEarned ?? 0)),
     };
+    if (params.victory) {
+      st.runsCompleted = (st.runsCompleted || 0) + 1;
+      const curIdx = BIOME_PROGRESSION_ORDER.indexOf(params.biomeId);
+      const nextBiome =
+        curIdx >= 0
+          ? BIOME_PROGRESSION_ORDER[(curIdx + 1) % BIOME_PROGRESSION_ORDER.length]
+          : BIOME_PROGRESSION_ORDER.find((b) => !st.unlockedBiomes.includes(b));
+      if (nextBiome && !st.unlockedBiomes.includes(nextBiome)) {
+        st.unlockedBiomes = Array.from(new Set([...st.unlockedBiomes, nextBiome]));
+        newlyUnlockedBiome = nextBiome;
+      }
+    }
   }
   saveProgression(st);
-  return st;
+  return { ...st, newlyUnlockedBiome };
 }
 
 export function addProgressionXp(amount: number): ProgressionState {

@@ -195,35 +195,54 @@ export function generateExpeditionTrail(
   seed: number,
   biomeId: BiomeId,
   round = 1,
+  options?: { isFirstRun?: boolean },
 ): ExpeditionTrailData {
   const rng = createRng(seed ^ (round * 0x517cc1b7));
   const route = BIOME_FIXED_ROUTES[biomeId];
-  const trailLength = route.trailLength;
-  const stepZ = 40;
-  const controlPoints: Array<{ z: number; x: number; elev: number }> = [];
+  const isFirstRun = Boolean(options?.isFirstRun);
+  const trailLength = isFirstRun ? 950 : route.trailLength;
+  const stepZ = 24;
+  const controlPoints: Array<{ z: number; x: number; elev: number; halfWidth?: number }> = [];
 
-  const { phaseA, phaseB, ampA, ampB, freqA, freqB } = route;
+  const phaseA = route.phaseA + randRange(rng, -1.7, 1.7);
+  const phaseB = route.phaseB + randRange(rng, -1.7, 1.7);
+  const phaseC = randRange(rng, 0, Math.PI * 2);
+  const ampA = route.ampA * randRange(rng, 0.88, 1.18);
+  const ampB = route.ampB * randRange(rng, 0.88, 1.24);
+  const ampC = randRange(rng, 7.5, 13.5);
+  const freqA = route.freqA * randRange(rng, 0.94, 1.14);
+  const freqB = route.freqB * randRange(rng, 0.94, 1.16);
+  const freqC = randRange(rng, 0.022, 0.031);
+  const narrowPhase = randRange(rng, 0, Math.PI * 2);
 
-  for (let z = -80; z <= trailLength + 120; z += stepZ) {
-    // Keep start straight near z = 0..45 so spawn & initial acceleration feel crisp
-    const fadeIn = Math.min(1, Math.max(0, (z - 20) / 80));
+  for (let z = -72; z <= trailLength + 120; z += stepZ) {
+    // Begin winding jungle S-curves early (from z = 12m) instead of a long straight highway
+    const fadeIn = Math.min(1, Math.max(0, (z - 4) / 32));
     const rawX =
-      (Math.sin(z * freqA + phaseA) * ampA + Math.cos(z * freqB + phaseB) * ampB) * fadeIn;
+      (Math.sin(z * freqA + phaseA) * ampA +
+        Math.cos(z * freqB + phaseB) * ampB +
+        Math.sin(z * freqC + phaseC) * ampC) *
+      fadeIn;
 
     let elev = 1.6;
     if (biomeId === 'northern_mountains') {
-      elev = 1.8 + Math.sin(z * 0.004 + phaseA) * 3.8 + (z / trailLength) * 5.2;
+      elev = 1.8 + Math.sin(z * 0.0045 + phaseA) * 3.8 + (z / trailLength) * 5.2;
     } else if (biomeId === 'deosai_plateau') {
-      elev = 2.0 + Math.sin(z * 0.0055 + phaseB) * 2.2;
+      elev = 2.0 + Math.sin(z * 0.006 + phaseB) * 2.2;
     } else if (biomeId === 'ziarat_juniper') {
-      elev = 2.2 + Math.sin(z * 0.007 + phaseA) * 3.1;
+      elev = 2.2 + Math.sin(z * 0.008 + phaseA) * 3.1;
     } else if (biomeId === 'indus_river') {
-      elev = 1.1 + Math.sin(z * 0.005 + phaseB) * 0.75;
+      elev = 1.1 + Math.sin(z * 0.0055 + phaseB) * 0.75;
     } else {
       elev = 1.7 + Math.sin(z * 0.009 + phaseA) * 2.1;
     }
 
-    controlPoints.push({ z, x: rawX, elev });
+    // Organic trail width: ~4.6m standard dirt path, pinching to ~3.35m in narrow jungle/canyon passages
+    const isNarrowPassage =
+      !isFirstRun && z > 110 && z < trailLength - 90 && Math.sin(z * 0.0115 + narrowPhase) < -0.55;
+    const halfWidth = isNarrowPassage ? 3.35 : 4.65;
+
+    controlPoints.push({ z, x: rawX, elev, halfWidth });
   }
 
   const riverSegments: Array<{ startZ: number; endZ: number }> = [];
@@ -254,20 +273,31 @@ export function generateExpeditionTrail(
     bridgeSegments,
     riverSegments,
     mudSegments,
+    riskRoutes: [],
   };
 
   const sampleRaw = (z: number) => sampleTrailAtZ(z, baseTrail);
-  const pattern = route.hazardPattern;
+  const weightPool = BIOME_HAZARD_WEIGHTS[biomeId];
+  const patternOffset = Math.floor(rng() * route.hazardPattern.length);
+  const pattern = route.hazardPattern.map(
+    (h, idx) => (idx % 3 === 1 ? weightPool[(idx + patternOffset) % weightPool.length] : h),
+  );
   let hazardIdx = 0;
-  let z = 124;
+  let z = isFirstRun ? 132 : 114;
 
   // Natural intra-track pacing: easy wide spacing at start, denser thrilling hazards toward finish
-  while (z < trailLength - 95) {
+  while (z < trailLength - 90) {
     const progress = z / trailLength;
-    const rawKind = pattern[hazardIdx % pattern.length];
-    // Keep opening 25% forgiving (swap punishing rockslides for gentle log hurdles early)
+    const rawKind = pattern[(hazardIdx + patternOffset) % pattern.length];
+    // Keep opening stretch (and first run) forgiving
     const kind: TrailHazardKind =
-      progress < 0.25 && rawKind === 'rockslide' ? 'fallen_log' : rawKind;
+      isFirstRun && (rawKind === 'rockslide' || rawKind === 'narrow_bridge')
+        ? hazardIdx % 2 === 0
+          ? 'fallen_log'
+          : 'river_crossing'
+        : progress < 0.25 && rawKind === 'rockslide'
+          ? 'fallen_log'
+          : rawKind;
     const s = sampleRaw(z);
     const meta = HAZARD_LABELS[kind];
 
@@ -280,7 +310,7 @@ export function generateExpeditionTrail(
         startZ,
         endZ,
         centerX: s.centerX,
-        halfWidth: 4.35,
+        halfWidth: 4.15,
         deckY: bridgeDeckY,
         style: 'river_bridge',
       });
@@ -292,7 +322,7 @@ export function generateExpeditionTrail(
         x: s.centerX,
         y: bridgeDeckY,
         z,
-        width: 8.7,
+        width: 8.3,
         length: 34,
         heading: s.tangentAngle,
         damage: meta.damage,
@@ -301,7 +331,6 @@ export function generateExpeditionTrail(
       const startZ = z - 17;
       const endZ = z + 17;
       const bridgeDeckY = Math.max(1.15, s.elevation + 0.62);
-      // Every bridge spans across a flowing river channel underneath
       riverSegments.push({ startZ, endZ });
       bridgeSegments.push({
         startZ,
@@ -325,8 +354,8 @@ export function generateExpeditionTrail(
         damage: meta.damage,
       });
     } else if (kind === 'mud_patch') {
-      const laneOffset = hazardIdx % 2 === 0 ? -1.4 : 1.4;
-      const radius = 4.4;
+      const laneOffset = hazardIdx % 2 === 0 ? -1.1 : 1.1;
+      const radius = 3.8;
       mudSegments.push({
         startZ: z - radius,
         endZ: z + radius,
@@ -355,13 +384,12 @@ export function generateExpeditionTrail(
         x: s.centerX,
         y: s.elevation,
         z,
-        width: 9,
-        length: 16,
+        width: 7.5,
+        length: 14,
         heading: s.tangentAngle,
         damage: meta.damage,
       });
     } else if (kind === 'fallen_log') {
-      // Wide track-spanning log hurdle so player anticipates and jumps cleanly over it
       hazards.push({
         id: `haz-${hazardIdx}`,
         kind,
@@ -370,14 +398,13 @@ export function generateExpeditionTrail(
         x: s.centerX,
         y: s.elevation,
         z,
-        width: 10.6,
-        length: 1.65,
+        width: 8.2,
+        length: 1.55,
         heading: s.tangentAngle,
         damage: meta.damage,
       });
     } else {
-      // rock / rockslide — wide jumpable track barrier centered on the fixed route
-      const span = kind === 'rockslide' ? 8.8 : 7.2;
+      const span = kind === 'rockslide' ? 7.2 : 5.8;
       hazards.push({
         id: `haz-${hazardIdx}`,
         kind,
@@ -387,83 +414,144 @@ export function generateExpeditionTrail(
         y: s.elevation,
         z,
         width: span,
-        length: 2.2,
+        length: 2.0,
         heading: s.tangentAngle,
         damage: meta.damage,
       });
     }
     hazardIdx++;
-    // Smooth progressive spacing: ~94m early (Easy) -> ~74m mid -> ~58m late (Intense)
-    const stepSpacing = progress < 0.3 ? 94 : progress < 0.68 ? 74 : 58;
-    z += stepSpacing;
+    const stepSpacing = isFirstRun
+      ? progress < 0.45
+        ? 98
+        : 78
+      : progress < 0.3
+        ? 90 + randRange(rng, -6, 8)
+        : progress < 0.68
+          ? 72 + randRange(rng, -5, 7)
+          : 56 + randRange(rng, -4, 6);
+    z += Math.round(stepSpacing);
   }
 
-  // Fuel cans, repair kits & adventure gold coin piles placed inside the fixed track corridor
+  // Risk Shortcut Route: forkable high-risk high-reward path on dry terrain around mid-run
+  const riskLen = isFirstRun ? 105 : 175;
+  let riskStart = Math.round(trailLength * randRange(rng, 0.36, 0.48));
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const overlapsWater = riverSegments.some(
+      (r) => !(riskStart + riskLen + 14 < r.startZ || riskStart - 14 > r.endZ),
+    );
+    if (!overlapsWater) break;
+    riskStart = Math.max(140, Math.min(trailLength - riskLen - 90, riskStart + 42));
+  }
+  const riskEnd = Math.min(trailLength - 70, riskStart + riskLen);
+  const riskSide = rng() < 0.5 ? -1 : 1;
+  const riskOffsetX = riskSide * randRange(rng, 9.2, 11.4);
+  baseTrail.riskRoutes = [
+    {
+      id: 'risk-shortcut-1',
+      startZ: riskStart,
+      endZ: riskEnd,
+      offsetX: riskOffsetX,
+      halfWidth: 2.9,
+      bonusScore: 250,
+      triggered: false,
+    },
+  ];
+  const riskMidZ = Math.round((riskStart + riskEnd) * 0.5);
+  const riskMidSample = sampleRaw(riskMidZ);
+  hazards.push({
+    id: 'haz-risk-1',
+    kind: 'rock',
+    label: 'Shortcut Boulder — JUMP!',
+    labelUr: 'شارٹ کٹ چٹان — جمپ کریں!',
+    x: riskMidSample.centerX + riskOffsetX,
+    y: riskMidSample.elevation,
+    z: riskMidZ,
+    width: 4.4,
+    length: 1.8,
+    heading: riskMidSample.tangentAngle,
+    damage: 14,
+  });
+
+  // Fuel cans, repair kits & adventure gold coin piles placed inside the trail corridor
   const pickups: ExpeditionPickup[] = [];
   let pIdx = 0;
-  for (let z = 140; z < trailLength - 110; z += 135) {
-    const s = sampleRaw(z);
-    const lane = (pIdx % 3 === 0 ? -1 : pIdx % 3 === 1 ? 1 : 0) * randRange(rng, 1.8, 3.2);
-    const kind: 'fuel_can' | 'repair_kit' = pIdx % 5 === 2 || pIdx % 5 === 4 ? 'repair_kit' : 'fuel_can';
+  for (let pz = 128; pz < trailLength - 95; pz += isFirstRun ? 120 : 132) {
+    const s = sampleRaw(pz);
+    const lane = (pIdx % 3 === 0 ? -1 : pIdx % 3 === 1 ? 1 : 0) * randRange(rng, 1.3, 2.4);
+    const kind: 'fuel_can' | 'repair_kit' = pIdx % 4 === 2 ? 'repair_kit' : 'fuel_can';
     pickups.push({
       id: `pickup-${pIdx}`,
       kind,
       x: s.centerX + lane,
       y: s.elevation + 0.65,
-      z,
+      z: pz,
       collected: false,
       amount: kind === 'fuel_can' ? 32 : 28,
     });
     pIdx++;
   }
 
-  // Coin pickups scattered along racing lines inside the fixed track
   let cIdx = 0;
-  for (let z = 75; z < trailLength - 70; z += 92) {
-    const s = sampleRaw(z);
+  for (let cz = 68; cz < trailLength - 65; cz += 86) {
+    const s = sampleRaw(cz);
     if (s.isWater) continue;
-    const lane = (cIdx % 2 === 0 ? 1 : -1) * randRange(rng, 1.2, 3.6);
+    const lane = (cIdx % 2 === 0 ? 1 : -1) * randRange(rng, 0.9, 2.5);
     pickups.push({
       id: `coin-${cIdx}`,
       kind: 'coin_pile',
       x: s.centerX + lane,
       y: s.elevation + 0.72,
-      z,
+      z: cz,
       collected: false,
       amount: 12 + (cIdx % 3) * 4,
     });
     cIdx++;
   }
 
-  // Fixed wooden jump ramps & turbo boost strips on dry track sections
+  // Bonus coins along the Risk Shortcut
+  for (const offsetFrac of [0.35, 0.7]) {
+    const rcz = Math.round(riskStart + (riskEnd - riskStart) * offsetFrac);
+    const rcs = sampleRaw(rcz);
+    pickups.push({
+      id: `coin-risk-${offsetFrac}`,
+      kind: 'coin_pile',
+      x: rcs.centerX + riskOffsetX,
+      y: rcs.elevation + 0.75,
+      z: rcz,
+      collected: false,
+      amount: 35,
+    });
+  }
+
+  // Wooden jump ramps & turbo boost strips on dry track sections
   const ramps: ExpeditionRamp[] = [];
   const boostPads: ExpeditionBoostPad[] = [];
   let featIdx = 0;
-  for (let z = 96; z < trailLength - 120; z += 168) {
-    const s = sampleRaw(z);
+  for (let fz = 92; fz < trailLength - 110; fz += 164) {
+    const s = sampleRaw(fz);
     if (!s.isWater && !s.isBridge) {
-      const lane = (featIdx % 2 === 0 ? -1 : 1) * 1.9;
+      const lane = (featIdx % 2 === 0 ? -1 : 1) * 1.45;
       ramps.push({
         id: `ramp-${featIdx}`,
         x: s.centerX + lane,
         y: s.elevation,
-        z,
-        width: 4.4,
-        length: 6.2,
+        z: fz,
+        width: 3.8,
+        length: 6.0,
         heading: s.tangentAngle,
         triggeredCooldown: 0,
       });
     }
-    const bz = z + 74;
+    const bz = fz + 72;
     const bs = sampleRaw(bz);
-    if (bz < trailLength - 90 && !bs.isWater && !bs.isBridge) {
+    if (bz < trailLength - 85 && !bs.isWater && !bs.isBridge) {
       boostPads.push({
         id: `boost-${featIdx}`,
-        x: bs.centerX + (featIdx % 2 === 0 ? 1.7 : -1.7),
+        x: bs.centerX + (featIdx % 2 === 0 ? 1.35 : -1.35),
         y: bs.elevation + 0.08,
         z: bz,
-        width: 3.8,
-        length: 7.0,
+        width: 3.2,
+        length: 6.6,
         heading: bs.tangentAngle,
         triggeredCooldown: 0,
       });
@@ -471,7 +559,6 @@ export function generateExpeditionTrail(
     featIdx++;
   }
 
-  // Checkpoint arches at 25%, 50%, 75%
   const checkpoints: ExpeditionCheckpoint[] = [0.25, 0.5, 0.75].map((frac, idx) => {
     const cz = Math.round(trailLength * frac);
     const cs = sampleRaw(cz);
@@ -487,15 +574,16 @@ export function generateExpeditionTrail(
     };
   });
 
-  // Poacher trucks patrolling 3 fixed segments
-  const truckZs = [
-    Math.round(trailLength * 0.28),
-    Math.round(trailLength * 0.62),
-    Math.round(trailLength * 0.84),
-  ];
+  const truckZs = isFirstRun
+    ? [Math.round(trailLength * 0.65)]
+    : [
+        Math.round(trailLength * randRange(rng, 0.25, 0.32)),
+        Math.round(trailLength * randRange(rng, 0.58, 0.66)),
+        Math.round(trailLength * randRange(rng, 0.81, 0.87)),
+      ];
   const poacherTrucks: PoacherTruckState[] = truckZs.map((tz, idx) => {
     const s = sampleRaw(tz);
-    const laneOffset = idx % 2 === 0 ? -2.2 : 2.2;
+    const laneOffset = idx % 2 === 0 ? -1.6 : 1.6;
     return {
       id: `poacher-truck-${idx}`,
       x: s.centerX + laneOffset,
@@ -503,20 +591,21 @@ export function generateExpeditionTrail(
       z: tz,
       heading: idx % 2 === 0 ? Math.PI : 0,
       laneOffset,
-      speed: 7.5 + (idx % 2) * 1.8,
+      speed: 7.2 + (idx % 2) * 1.8,
       direction: idx % 2 === 0 ? -1 : 1,
       hitCooldown: 0,
     };
   });
 
-  // 2 Storm sections + 1 Night section per run
-  const stormBands = [
-    { startZ: Math.round(trailLength * 0.22), endZ: Math.round(trailLength * 0.34) },
-    { startZ: Math.round(trailLength * 0.72), endZ: Math.round(trailLength * 0.84) },
-  ];
-  const nightBands = [
-    { startZ: Math.round(trailLength * 0.44), endZ: Math.round(trailLength * 0.61) },
-  ];
+  const stormBands = isFirstRun
+    ? [{ startZ: Math.round(trailLength * 0.68), endZ: Math.round(trailLength * 0.8) }]
+    : [
+        { startZ: Math.round(trailLength * 0.22), endZ: Math.round(trailLength * 0.34) },
+        { startZ: Math.round(trailLength * 0.72), endZ: Math.round(trailLength * 0.84) },
+      ];
+  const nightBands = isFirstRun
+    ? []
+    : [{ startZ: Math.round(trailLength * 0.45), endZ: Math.round(trailLength * 0.6) }];
 
   baseTrail.pickups = pickups;
   baseTrail.ramps = ramps;
@@ -535,7 +624,7 @@ export function sampleTrailAtZ(z: number, trail: ExpeditionTrailData): TrailSamp
     return {
       z,
       centerX: 0,
-      halfWidth: 6.4,
+      halfWidth: 4.65,
       elevation: 1.5,
       tangentAngle: 0,
       curvature: 0,
@@ -546,7 +635,7 @@ export function sampleTrailAtZ(z: number, trail: ExpeditionTrailData): TrailSamp
   }
 
   const firstZ = pts[0].z;
-  const stepZ = pts.length > 1 ? pts[1].z - pts[0].z : 40;
+  const stepZ = pts.length > 1 ? pts[1].z - pts[0].z : 24;
   const rawIdx = (z - firstZ) / stepZ;
   const i0 = Math.max(0, Math.min(pts.length - 2, Math.floor(rawIdx)));
   const i1 = i0 + 1;
@@ -557,6 +646,9 @@ export function sampleTrailAtZ(z: number, trail: ExpeditionTrailData): TrailSamp
   const p1 = pts[i1];
   const centerX = p0.x + (p1.x - p0.x) * smooth;
   const elevation = p0.elev + (p1.elev - p0.elev) * smooth;
+  const hw0 = p0.halfWidth ?? 4.65;
+  const hw1 = p1.halfWidth ?? 4.65;
+  const interpHalfWidth = hw0 + (hw1 - hw0) * smooth;
 
   const dx = p1.x - p0.x;
   const dz = Math.max(0.01, p1.z - p0.z);
@@ -586,7 +678,7 @@ export function sampleTrailAtZ(z: number, trail: ExpeditionTrailData): TrailSamp
   return {
     z,
     centerX: bridge ? bridge.centerX : centerX,
-    halfWidth: bridge ? bridge.halfWidth : 6.4,
+    halfWidth: bridge ? bridge.halfWidth : interpHalfWidth,
     elevation: finalElev,
     tangentAngle,
     curvature,
@@ -599,7 +691,17 @@ export function sampleTrailAtZ(z: number, trail: ExpeditionTrailData): TrailSamp
 export function getExpeditionGoalMeta(
   biomeId: BiomeId,
   seed: number,
+  isFirstRun = false,
 ): ExpeditionGoalSpec {
+  if (isFirstRun) {
+    return {
+      id: 'goal-first-run',
+      title: 'Photograph 2 animals & finish the starter jungle trail',
+      titleUr: '2 جانوروں کی تصویر کھینچیں اور پہلا جنگل ٹریک مکمل کریں',
+      targetPhotoCount: 2,
+      requireReachEnd: true,
+    };
+  }
   const roll = Math.abs(seed) % 3;
   if (roll === 0) {
     const targetByBiome: Record<BiomeId, { sp: NpcSpeciesId; en: string; ur: string }> = {

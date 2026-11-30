@@ -78,6 +78,7 @@ export interface SimOptions {
   initialRunXp?: number;
   startPlaying?: boolean;
   isDailyExpedition?: boolean;
+  isFirstRun?: boolean;
   previousSpawns?: Array<{ x: number; z: number }>;
 }
 
@@ -112,6 +113,7 @@ export class GameSimulation {
   public seed: number;
   public round: number;
   public isDailyExpedition: boolean;
+  public isFirstRun: boolean;
 
   public phase: 'intro' | 'playing' | 'paused' | 'victory' | 'gameover';
   public keepExploring = false;
@@ -267,6 +269,11 @@ export class GameSimulation {
   private bridgeOffCooldown = 0;
   private dynamicSpawnTimer = 2.4;
   private dynamicObstacleSeq = 0;
+  public onRiskRoute = false;
+  public riskRoutesTaken = 0;
+  public surpriseEventTriggered = false;
+  private surpriseBannerTimer = 0;
+  private surpriseBannerText: string | null = null;
 
   constructor(options: SimOptions) {
     this.mode = options.mode;
@@ -283,6 +290,7 @@ export class GameSimulation {
     this.score = options.initialScore ?? 0;
     this.xpEarned = options.initialRunXp ?? 0;
     this.isDailyExpedition = Boolean(options.isDailyExpedition);
+    this.isFirstRun = Boolean(options.isFirstRun);
     this.seed = options.seed ?? generateEntropySeed();
     this.phase = options.startPlaying ? 'playing' : 'intro';
 
@@ -312,8 +320,9 @@ export class GameSimulation {
       this.mode,
       this.round,
       options.previousSpawns ?? [],
+      { isFirstRun: this.isFirstRun },
     );
-    this.expeditionGoalMeta = getExpeditionGoalMeta(this.biomeId, this.seed);
+    this.expeditionGoalMeta = getExpeditionGoalMeta(this.biomeId, this.seed, this.isFirstRun);
     if (this.layout.terrain.expeditionTrail) {
       this.trailLengthMeters = this.layout.terrain.expeditionTrail.trailLength;
       this.checkpointsTotal = this.layout.terrain.expeditionTrail.checkpoints.length;
@@ -1277,23 +1286,44 @@ export class GameSimulation {
     if (trail) {
       const ns = sampleTrailAtZ(nextZ, trail);
       const vehHalfW = stats.collisionWidth * 0.52;
-      // Keep full vehicle body inside the visual road surface & raised guardrails (0.88 * halfWidth)
       const trackLimit = ns.isBridge
         ? Math.max(1.15, ns.halfWidth - vehHalfW * 0.7)
-        : Math.max(3.6, ns.halfWidth * 0.86 - vehHalfW * 0.55);
-      const dxTrail = nextX - ns.centerX;
-      if (Math.abs(dxTrail) > trackLimit) {
-        if (Math.abs(prevDxTrail) <= trackLimit + 1.55) {
-          nextX = ns.centerX + Math.sign(dxTrail) * trackLimit;
-          this.playerSpeed *= 0.91;
-          this.playerHeading = lerpAngle(this.playerHeading, ns.tangentAngle, 0.48);
-          if (ns.isBridge && this.bridgeOffCooldown <= 0) {
-            this.bridgeOffCooldown = 1.1;
-            this.damageVehicle(Math.round(10 * stats.damageMitigation), 'Scraped narrow bridge rail!');
+        : Math.max(2.9, ns.halfWidth * 0.86 - vehHalfW * 0.5);
+
+      const activeRisk = trail.riskRoutes?.find((rr) => nextZ >= rr.startZ - 6 && nextZ <= rr.endZ + 6);
+      let handledByRisk = false;
+      if (activeRisk) {
+        const bIn = Math.min(1, Math.max(0, (nextZ - (activeRisk.startZ - 6)) / 14));
+        const bOut = Math.min(1, Math.max(0, (activeRisk.endZ + 6 - nextZ) / 14));
+        const blend = Math.min(bIn, bOut);
+        const rrCenter = ns.centerX + activeRisk.offsetX * blend;
+        const distMain = Math.abs(nextX - ns.centerX);
+        const distRisk = Math.abs(nextX - rrCenter);
+        if (distRisk < distMain + 1.1 || Math.abs(this.playerX - rrCenter) <= activeRisk.halfWidth + 0.6) {
+          handledByRisk = true;
+          const riskLimit = Math.max(2.0, activeRisk.halfWidth - vehHalfW * 0.45);
+          if (distRisk > riskLimit) {
+            nextX = rrCenter + Math.sign(nextX - rrCenter) * riskLimit;
+            this.playerSpeed *= 0.94;
           }
-        } else {
-          const pulled = Math.max(trackLimit, Math.abs(dxTrail) - 16 * dt);
-          nextX = ns.centerX + Math.sign(dxTrail) * pulled;
+        }
+      }
+
+      if (!handledByRisk) {
+        const dxTrail = nextX - ns.centerX;
+        if (Math.abs(dxTrail) > trackLimit) {
+          if (Math.abs(prevDxTrail) <= trackLimit + 1.55) {
+            nextX = ns.centerX + Math.sign(dxTrail) * trackLimit;
+            this.playerSpeed *= 0.91;
+            this.playerHeading = lerpAngle(this.playerHeading, ns.tangentAngle, 0.48);
+            if (ns.isBridge && this.bridgeOffCooldown <= 0) {
+              this.bridgeOffCooldown = 1.1;
+              this.damageVehicle(Math.round(10 * stats.damageMitigation), 'Scraped narrow bridge rail!');
+            }
+          } else {
+            const pulled = Math.max(trackLimit, Math.abs(dxTrail) - 16 * dt);
+            nextX = ns.centerX + Math.sign(dxTrail) * pulled;
+          }
         }
       }
     }
@@ -1376,7 +1406,106 @@ export class GameSimulation {
     if (!trail) return;
     const stats = computeEffectiveVehicleStats(this.vehicleId, this.upgradeLevels);
 
-    // 1. Storm & Night dynamic event bands
+    // 1. Storm & Night dynamic event bands + guaranteed 1 Surprise Event per run
+    if (this.surpriseBannerTimer > 0) {
+      this.surpriseBannerTimer = Math.max(0, this.surpriseBannerTimer - dt);
+      if (this.surpriseBannerTimer === 0) this.surpriseBannerText = null;
+    }
+
+    const progressRatio = this.distanceMeters / Math.max(1, this.trailLengthMeters);
+    if (!this.surpriseEventTriggered && progressRatio >= 0.42 && this.crashTimer <= 0) {
+      this.surpriseEventTriggered = true;
+      const roll = Math.abs(this.seed + this.round) % 3;
+      const aheadZ = Math.min(trail.trailLength - 42, this.playerZ + 44);
+      const aheadS = sampleTrailAtZ(aheadZ, trail);
+      if (roll === 0) {
+        // Charging predator surprise
+        const sp: NpcSpeciesId =
+          this.biomeId === 'deosai_plateau'
+            ? 'brown_bear_npc'
+            : this.biomeId === 'northern_mountains' || this.biomeId === 'ziarat_juniper'
+              ? 'snow_leopard_npc'
+              : 'markhor_npc';
+        this.layout.npcs.push({
+          id: `exp-surprise-pred-${this.round}`,
+          kind: 'predator',
+          species: sp,
+          name: `Charging ${sp === 'brown_bear_npc' ? 'Brown Bear' : sp === 'snow_leopard_npc' ? 'Snow Leopard' : 'Markhor'}`,
+          x: aheadS.centerX,
+          y: aheadS.elevation,
+          z: aheadZ,
+          vx: 0,
+          vz: 0,
+          heading: Math.PI,
+          radius: 1.85,
+          gait: 'trot',
+          aiState: 'wander',
+          stateTimer: 5,
+          zigZagPhase: 0,
+          hopPhase: 0,
+          health: 100,
+          photographed: false,
+          isBlockingPath: true,
+          homeX: aheadS.centerX,
+          homeZ: aheadZ,
+        });
+        this.surpriseBannerText = 'SURPRISE: Charging Wildlife Ahead — Honk (E) or Dodge!';
+        this.surpriseBannerTimer = 5.5;
+        this.pushStatus(this.surpriseBannerText, 3.2);
+        this.pendingEvents.push({ type: 'event_alert', label: 'Charging Wildlife Surprise' });
+      } else if (roll === 1) {
+        // Poacher Ambush Truck sprint
+        const truckZ = Math.min(trail.trailLength - 40, this.playerZ + 66);
+        const ts = sampleTrailAtZ(truckZ, trail);
+        trail.poacherTrucks.push({
+          id: `poacher-surprise-${this.round}`,
+          x: ts.centerX,
+          y: ts.elevation,
+          z: truckZ,
+          heading: Math.PI,
+          laneOffset: 0,
+          speed: 11.5,
+          direction: -1,
+          hitCooldown: 0,
+        });
+        this.surpriseBannerText = 'SURPRISE: Poacher Ambush Truck Rushing Head-On!';
+        this.surpriseBannerTimer = 5.5;
+        this.pushStatus(this.surpriseBannerText, 3.2);
+        this.pendingEvents.push({ type: 'event_alert', label: 'Poacher Ambush Surprise' });
+      } else {
+        // Sudden Wilderness Squall Storm
+        const endStormZ = Math.min(trail.trailLength - 35, Math.round(this.playerZ + 115));
+        trail.stormBands.push({ startZ: Math.round(this.playerZ - 2), endZ: endStormZ });
+        this.surpriseBannerText = 'SURPRISE: Sudden Squall Storm Hit the Trail!';
+        this.surpriseBannerTimer = 5.5;
+        this.pushStatus(this.surpriseBannerText, 3.2);
+        this.pendingEvents.push({ type: 'event_alert', label: 'Sudden Storm Surprise' });
+      }
+    }
+
+    // Risk Shortcut detection & bonus award
+    let currentlyOnRisk = false;
+    if (trail.riskRoutes) {
+      const curS = sampleTrailAtZ(this.playerZ, trail);
+      for (const rr of trail.riskRoutes) {
+        if (this.playerZ >= rr.startZ && this.playerZ <= rr.endZ) {
+          const bIn = Math.min(1, Math.max(0, (this.playerZ - (rr.startZ - 6)) / 14));
+          const bOut = Math.min(1, Math.max(0, (rr.endZ + 6 - this.playerZ) / 14));
+          const rrCenter = curS.centerX + rr.offsetX * Math.min(bIn, bOut);
+          if (Math.abs(this.playerX - rrCenter) <= rr.halfWidth + 0.9) {
+            currentlyOnRisk = true;
+            if (!rr.triggered) {
+              rr.triggered = true;
+              this.riskRoutesTaken += 1;
+              this.bumpXCount(1, rr.bonusScore, 'RISK SHORTCUT! Golden Wildlife Ahead');
+              this.pendingEvents.push({ type: 'checkpoint', label: 'Risk Shortcut' });
+            }
+          }
+        }
+      }
+    }
+    this.onRiskRoute = currentlyOnRisk;
+
     const nowStorm = trail.stormBands.some((b) => this.playerZ >= b.startZ && this.playerZ <= b.endZ);
     const nowNight = trail.nightBands.some((b) => this.playerZ >= b.startZ && this.playerZ <= b.endZ);
     this.isStormSection = nowStorm;
@@ -1669,10 +1798,12 @@ export class GameSimulation {
       }
     }
 
-    // 5. Poacher Trucks patrolling trail segments
-    let eventBanner: string | null = null;
-    if (nowStorm) eventBanner = 'Storm Warning: Low Visibility';
-    else if (nowNight) eventBanner = 'Night Drive: Headlights ON';
+    // 5. Poacher Trucks patrolling trail segments & Surprise Event banner priority
+    let eventBanner: string | null = this.surpriseBannerText;
+    if (!eventBanner) {
+      if (nowStorm) eventBanner = 'Storm Warning: Low Visibility';
+      else if (nowNight) eventBanner = 'Night Drive: Headlights ON';
+    }
 
     const diffTrail = this.getProgressiveDifficulty();
     for (const truck of trail.poacherTrucks) {
@@ -2563,12 +2694,30 @@ export class GameSimulation {
         const ns = sampleTrailAtZ(nz, terrain.expeditionTrail);
         const curS = sampleTrailAtZ(this.playerZ, terrain.expeditionTrail);
         const vehHalfW = computeEffectiveVehicleStats(this.vehicleId, this.upgradeLevels).collisionWidth * 0.52;
-        const trackLimit = ns.isBridge
-          ? Math.max(1.15, ns.halfWidth - vehHalfW * 0.7)
-          : Math.max(3.6, ns.halfWidth * 0.86 - vehHalfW * 0.55);
-        const dx = nx - ns.centerX;
-        if (Math.abs(dx) > trackLimit && Math.abs(this.playerX - curS.centerX) <= trackLimit + 1.55) {
-          nx = ns.centerX + Math.sign(dx) * trackLimit;
+        const activeRisk = terrain.expeditionTrail.riskRoutes?.find(
+          (rr) => nz >= rr.startZ - 6 && nz <= rr.endZ + 6,
+        );
+        let inRiskCorridor = false;
+        if (activeRisk) {
+          const bIn = Math.min(1, Math.max(0, (nz - (activeRisk.startZ - 6)) / 14));
+          const bOut = Math.min(1, Math.max(0, (activeRisk.endZ + 6 - nz) / 14));
+          const rrCenter = ns.centerX + activeRisk.offsetX * Math.min(bIn, bOut);
+          if (Math.abs(nx - rrCenter) < Math.abs(nx - ns.centerX) + 1.1) {
+            inRiskCorridor = true;
+            const riskLimit = Math.max(2.0, activeRisk.halfWidth - vehHalfW * 0.45);
+            if (Math.abs(nx - rrCenter) > riskLimit) {
+              nx = rrCenter + Math.sign(nx - rrCenter) * riskLimit;
+            }
+          }
+        }
+        if (!inRiskCorridor) {
+          const trackLimit = ns.isBridge
+            ? Math.max(1.15, ns.halfWidth - vehHalfW * 0.7)
+            : Math.max(2.9, ns.halfWidth * 0.86 - vehHalfW * 0.5);
+          const dx = nx - ns.centerX;
+          if (Math.abs(dx) > trackLimit && Math.abs(this.playerX - curS.centerX) <= trackLimit + 1.55) {
+            nx = ns.centerX + Math.sign(dx) * trackLimit;
+          }
         }
       }
       this.playerX = nx;
@@ -3604,6 +3753,8 @@ export class GameSimulation {
       checkpointsTotal: this.checkpointsTotal,
       difficultyFactor: this.getProgressiveDifficulty().difficultyFactor,
       difficultyTier: this.getProgressiveDifficulty().tier,
+      onRiskRoute: this.onRiskRoute,
+      riskRoutesTaken: this.riskRoutesTaken,
     };
   }
 }

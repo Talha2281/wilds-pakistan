@@ -278,7 +278,7 @@ function createExpeditionTrailVisuals(
   roadMesh.receiveShadow = true;
   group.add(roadMesh);
 
-  // Track edge tire-rut / racing stripe ribbons + continuous fixed-track border guardrails
+  // Track edge tire-rut ribbons + low natural mossy earthen/stone trail borders
   const stripePositions: number[] = [];
   const stripeIndices: number[] = [];
   const railPositions: number[] = [];
@@ -292,12 +292,12 @@ function createExpeditionTrailVisuals(
     const z = Math.min(trail.trailLength + 12, i * step - 12);
     const s = sampleTrailAtZ(z, trail);
     if (!s.isWater) {
-      const rutOffset = s.isBridge ? 1.15 : 2.1;
+      const rutOffset = s.isBridge ? 1.05 : 1.55;
       const y = s.elevation + 0.08;
-      stripePositions.push(s.centerX - rutOffset - 0.35, y, z);
-      stripePositions.push(s.centerX - rutOffset + 0.35, y, z);
-      stripePositions.push(s.centerX + rutOffset - 0.35, y, z);
-      stripePositions.push(s.centerX + rutOffset + 0.35, y, z);
+      stripePositions.push(s.centerX - rutOffset - 0.34, y, z);
+      stripePositions.push(s.centerX - rutOffset + 0.34, y, z);
+      stripePositions.push(s.centerX + rutOffset - 0.34, y, z);
+      stripePositions.push(s.centerX + rutOffset + 0.34, y, z);
       if (stripeRow > 0) {
         const p = (stripeRow - 1) * 4;
         const c = stripeRow * 4;
@@ -306,13 +306,12 @@ function createExpeditionTrailVisuals(
       }
       stripeRow++;
 
-      // Continuous raised left/right fixed-track border guardrails
+      // Low natural earthen/mossy berm edges along the jungle path
       if (!s.isBridge) {
-        const railOut = s.halfWidth * 0.96;
-        const railIn = s.halfWidth * 0.88;
-        const ryTop = s.elevation + 0.42;
-        const ryBase = s.elevation + 0.02;
-        // Left rail inner face + top cap + right rail top cap + inner face
+        const railOut = s.halfWidth * 1.02;
+        const railIn = s.halfWidth * 0.9;
+        const ryTop = s.elevation + 0.26;
+        const ryBase = s.elevation + 0.01;
         railPositions.push(
           s.centerX - railOut, ryBase, z,
           s.centerX - railIn, ryTop, z,
@@ -336,8 +335,8 @@ function createExpeditionTrailVisuals(
     stripeGeo.setIndex(stripeIndices);
     stripeGeo.computeVertexNormals();
     const stripeMat = new THREE.MeshStandardMaterial({
-      color: biomeId === 'thar_desert' ? '#926f3c' : '#4a3723',
-      roughness: 0.96,
+      color: biomeId === 'thar_desert' ? '#926f3c' : '#43311e',
+      roughness: 0.97,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
@@ -353,9 +352,14 @@ function createExpeditionTrailVisuals(
     borderGeo.setIndex(railIndices);
     borderGeo.computeVertexNormals();
     const borderMat = new THREE.MeshStandardMaterial({
-      color: biomeId === 'northern_mountains' ? '#94a3b8' : '#b45309',
-      roughness: 0.72,
-      metalness: 0.08,
+      color:
+        biomeId === 'northern_mountains'
+          ? '#64748b'
+          : biomeId === 'thar_desert'
+            ? '#9a7b4f'
+            : '#4a5533',
+      roughness: 0.92,
+      metalness: 0.02,
       side: THREE.DoubleSide,
     });
     const borderMesh = new THREE.Mesh(borderGeo, borderMat);
@@ -363,39 +367,14 @@ function createExpeditionTrailVisuals(
     group.add(borderMesh);
   }
 
-  // Instanced side running-track guide posts every 20m + center lane dashes every 16m
-  const dashMatrices: THREE.Matrix4[] = [];
-  for (let z = 12; z < trail.trailLength; z += 16) {
-    const s = sampleTrailAtZ(z, trail);
-    if (s.isWater || s.isBridge) continue;
-    _dummy.position.set(s.centerX, s.elevation + 0.08, z);
-    _dummy.rotation.set(0, s.tangentAngle, 0);
-    _dummy.scale.set(1, 1, 1);
-    _dummy.updateMatrix();
-    dashMatrices.push(_dummy.matrix.clone());
-  }
-  if (dashMatrices.length > 0) {
-    const dashGeo = new THREE.BoxGeometry(0.28, 0.04, 3.6);
-    const dashMat = new THREE.MeshStandardMaterial({
-      color: '#fde68a',
-      roughness: 0.65,
-    });
-    const dashInst = new THREE.InstancedMesh(dashGeo, dashMat, dashMatrices.length);
-    for (let i = 0; i < dashMatrices.length; i++) {
-      dashInst.setMatrixAt(i, dashMatrices[i]);
-    }
-    dashInst.instanceMatrix.needsUpdate = true;
-    dashInst.computeBoundingSphere();
-    group.add(dashInst);
-  }
-
-  for (let z = 12; z < trail.trailLength; z += 20) {
+  // Organic timber/stone trail marker stakes every 28m (no highway center dashes)
+  for (let z = 16; z < trail.trailLength; z += 28) {
     const s = sampleTrailAtZ(z, trail);
     if (s.isWater || s.isBridge) continue;
     for (const side of [-1, 1]) {
       _dummy.position.set(
-        s.centerX + side * (s.halfWidth * 0.9),
-        s.elevation + 0.6,
+        s.centerX + side * (s.halfWidth * 0.96),
+        s.elevation + 0.48,
         z,
       );
       _dummy.rotation.set(0, s.tangentAngle, 0);
@@ -403,17 +382,17 @@ function createExpeditionTrailVisuals(
       _dummy.updateMatrix();
       postMatrices.push(_dummy.matrix.clone());
       postColors.push(
-        new THREE.Color(Math.floor(z / 20) % 2 === 0 ? '#f59e0b' : '#f8fafc'),
+        new THREE.Color(Math.floor(z / 28) % 2 === 0 ? '#6b4f35' : '#78716c'),
       );
     }
   }
 
   if (postMatrices.length > 0) {
-    const postGeo = new THREE.CylinderGeometry(0.11, 0.14, 1.2, 6);
+    const postGeo = new THREE.CylinderGeometry(0.1, 0.14, 0.96, 6);
     const postInstMat = new THREE.MeshStandardMaterial({
       color: '#ffffff',
-      roughness: 0.55,
-      metalness: 0.15,
+      roughness: 0.85,
+      metalness: 0.05,
     });
     const postInst = new THREE.InstancedMesh(postGeo, postInstMat, postMatrices.length);
     for (let i = 0; i < postMatrices.length; i++) {
@@ -424,6 +403,73 @@ function createExpeditionTrailVisuals(
     if (postInst.instanceColor) postInst.instanceColor.needsUpdate = true;
     postInst.computeBoundingSphere();
     group.add(postInst);
+  }
+
+  // Risk Shortcut Fork Path ribbons & wooden amber signposts
+  if (trail.riskRoutes && trail.riskRoutes.length > 0) {
+    const rrMat = new THREE.MeshStandardMaterial({
+      color: '#8c5f32',
+      roughness: 0.95,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const signPoleMat = new THREE.MeshStandardMaterial({ color: '#5c3b20', roughness: 0.85 });
+    const signBoardMat = new THREE.MeshStandardMaterial({
+      color: '#f59e0b',
+      emissive: '#92400e',
+      emissiveIntensity: 0.3,
+      roughness: 0.5,
+    });
+
+    for (const rr of trail.riskRoutes) {
+      const rrPositions: number[] = [];
+      const rrIndices: number[] = [];
+      let rrRow = 0;
+      for (let rz = rr.startZ - 6; rz <= rr.endZ + 6; rz += 8) {
+        const s = sampleTrailAtZ(rz, trail);
+        const bIn = Math.min(1, Math.max(0, (rz - (rr.startZ - 6)) / 14));
+        const bOut = Math.min(1, Math.max(0, (rr.endZ + 6 - rz) / 14));
+        const rrCenter = s.centerX + rr.offsetX * Math.min(bIn, bOut);
+        const y = s.elevation + 0.07;
+        rrPositions.push(rrCenter - rr.halfWidth, y, rz);
+        rrPositions.push(rrCenter + rr.halfWidth, y, rz);
+        if (rrRow > 0) {
+          const p = (rrRow - 1) * 2;
+          const c = rrRow * 2;
+          rrIndices.push(p, p + 1, c, c, p + 1, c + 1);
+        }
+        rrRow++;
+      }
+      if (rrRow > 1) {
+        const rrGeo = new THREE.BufferGeometry();
+        rrGeo.setAttribute('position', new THREE.Float32BufferAttribute(rrPositions, 3));
+        rrGeo.setIndex(rrIndices);
+        rrGeo.computeVertexNormals();
+        const rrMesh = new THREE.Mesh(rrGeo, rrMat);
+        rrMesh.receiveShadow = true;
+        group.add(rrMesh);
+      }
+
+      const forkS = sampleTrailAtZ(rr.startZ - 2, trail);
+      const signSide = rr.offsetX >= 0 ? 1 : -1;
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.15, 2.5, 6), signPoleMat);
+      pole.position.set(
+        forkS.centerX + signSide * (forkS.halfWidth + 0.5),
+        forkS.elevation + 1.25,
+        rr.startZ - 2,
+      );
+      group.add(pole);
+
+      const board = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.52, 0.16), signBoardMat);
+      board.position.set(
+        forkS.centerX + signSide * (forkS.halfWidth + 0.9),
+        forkS.elevation + 2.15,
+        rr.startZ - 2,
+      );
+      board.rotation.y = signSide * -0.35;
+      group.add(board);
+    }
   }
 
   // Full 3D River Bridges (planks, river pilings, approach spans & safety guardrails)

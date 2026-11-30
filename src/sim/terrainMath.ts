@@ -64,8 +64,8 @@ export function getTerrainHeight(x: number, z: number, cfg: TerrainConfig): numb
     const trail = cfg.expeditionTrail;
     const s = sampleTrailAtZ(z, trail);
     const dx = Math.abs(x - s.centerX);
-    const shoulderStart = s.halfWidth + 1.2;
-    const shoulderEnd = s.halfWidth + 15.0;
+    const shoulderStart = s.halfWidth + 0.9;
+    const shoulderEnd = s.halfWidth + 9.5;
 
     let roadH = s.elevation;
     if (s.isBridge) {
@@ -85,6 +85,21 @@ export function getTerrainHeight(x: number, z: number, cfg: TerrainConfig): numb
       return -1.65;
     }
 
+    // Drivable fork bed for Risk Shortcut routes
+    if (trail.riskRoutes) {
+      for (const rr of trail.riskRoutes) {
+        if (z >= rr.startZ - 6 && z <= rr.endZ + 6) {
+          const blendIn = Math.min(1, Math.max(0, (z - (rr.startZ - 6)) / 14));
+          const blendOut = Math.min(1, Math.max(0, (rr.endZ + 6 - z) / 14));
+          const blend = Math.min(blendIn, blendOut);
+          const rrCenter = s.centerX + rr.offsetX * blend;
+          if (Math.abs(x - rrCenter) <= rr.halfWidth + 0.85) {
+            return roadH + 0.02;
+          }
+        }
+      }
+    }
+
     if (dx <= shoulderStart) {
       return roadH;
     }
@@ -94,8 +109,13 @@ export function getTerrainHeight(x: number, z: number, cfg: TerrainConfig): numb
       fbm2D(x * 0.015, z * 0.015, cfg.seed + 71, 3) * (biome.terrainAmplitude * 0.72);
     const t = Math.min(1, (dx - shoulderStart) / (shoulderEnd - shoulderStart));
     const smoothT = t * t * (3 - 2 * t);
-    const ridgeBoost = dx > 28 ? Math.pow((dx - 28) / 36, 1.5) * (cfg.biomeId === 'northern_mountains' ? 14 : 6.5) : 0;
-    return roadH + (bankNoise + 2.2 + ridgeBoost) * smoothT;
+    const cliffThreshold = s.halfWidth + 10;
+    const ridgeBoost =
+      dx > cliffThreshold
+        ? Math.pow((dx - cliffThreshold) / 28, 1.45) *
+          (cfg.biomeId === 'northern_mountains' ? 14.5 : 7.5)
+        : 0;
+    return roadH + (bankNoise + 2.8 + ridgeBoost) * smoothT;
   }
 
   const biome = BIOMES[cfg.biomeId];
@@ -408,6 +428,7 @@ export function generateWorldLayout(
   mode: GameMode,
   round = 1,
   previousSpawns: Array<{ x: number; z: number }> = [],
+  options?: { isFirstRun?: boolean },
 ): WorldLayout {
   const rng = createRng(seed ^ (round * 2654435761));
   const terrain = createTerrainConfig(seed, biomeId);
@@ -415,7 +436,7 @@ export function generateWorldLayout(
   const isAquaticPlayer = animalId === 'indus_dolphin';
 
   if (mode === 'jungle_expedition') {
-    const trail = generateExpeditionTrail(seed, biomeId, round);
+    const trail = generateExpeditionTrail(seed, biomeId, round, options);
     terrain.expeditionTrail = trail;
     const startSample = sampleTrailAtZ(0, trail);
     const playerStart = {
@@ -441,25 +462,98 @@ export function generateWorldLayout(
     ];
     const commonPool = biomeCommon[biomeId];
 
-    // Place 24 roadside & off-path detour wildlife actors along the route
-    for (let i = 0; i < 24; i++) {
-      const z = 95 + (i / 24) * (trail.trailLength - 180) + randRange(rng, -18, 18);
+    // Guarantee 2 clearly visible roadside animals inside the first 50m (z = 26m & z = 44m)
+    const earlySpots = [
+      { z: 26, side: -1, sp: commonPool[0] },
+      { z: 44, side: 1, sp: commonPool[1 % commonPool.length] },
+    ];
+    earlySpots.forEach((es, idx) => {
+      const s = sampleTrailAtZ(es.z, trail);
+      const sp = es.sp === 'river_fish' ? 'gazelle' : es.sp;
+      const x = s.centerX + es.side * (s.halfWidth + 2.8 + idx * 0.5);
+      const predKind: NpcActor['kind'] =
+        sp === 'snow_leopard_npc' || sp === 'brown_bear_npc' ? 'predator' : 'prey';
+      npcs.push({
+        id: `exp-npc-early-${idx}`,
+        kind: predKind,
+        species: sp,
+        name: getSpeciesDisplayName(sp),
+        x,
+        y: getTerrainHeight(x, es.z, terrain),
+        z: es.z,
+        vx: 0,
+        vz: 0,
+        heading: Math.atan2(-es.side, -0.3),
+        radius: getNpcRadius(sp, predKind),
+        gait: 'idle',
+        aiState: 'wander',
+        stateTimer: 4.5,
+        zigZagPhase: idx,
+        hopPhase: 0,
+        health: 100,
+        photographed: false,
+        isGolden: false,
+        isOffPathDetour: false,
+        homeX: x,
+        homeZ: es.z,
+      });
+    });
+
+    // Place a rare Golden animal directly along the Risk Shortcut route for high-risk/high-reward snaps
+    const primaryRisk = trail.riskRoutes?.[0];
+    if (primaryRisk) {
+      const rz = Math.round((primaryRisk.startZ + primaryRisk.endZ) * 0.56);
+      const rs = sampleTrailAtZ(rz, trail);
+      const rareSp = rarePool[Math.abs(seed) % rarePool.length];
+      const rx = rs.centerX + primaryRisk.offsetX + Math.sign(primaryRisk.offsetX) * 3.4;
+      const rKind: NpcActor['kind'] =
+        rareSp === 'snow_leopard_npc' || rareSp === 'brown_bear_npc' ? 'predator' : 'prey';
+      npcs.push({
+        id: 'exp-npc-risk-golden',
+        kind: rKind,
+        species: rareSp,
+        name: `Golden ${getSpeciesDisplayName(rareSp)}`,
+        x: rx,
+        y: rareSp === 'indus_dolphin_npc' ? rs.elevation : getTerrainHeight(rx, rz, terrain),
+        z: rz,
+        vx: 0,
+        vz: 0,
+        heading: Math.PI,
+        radius: getNpcRadius(rareSp, rKind),
+        gait: 'idle',
+        aiState: 'wander',
+        stateTimer: 5,
+        zigZagPhase: 0,
+        hopPhase: 0,
+        health: 100,
+        photographed: false,
+        isGolden: true,
+        isOffPathDetour: true,
+        homeX: rx,
+        homeZ: rz,
+      });
+    }
+
+    // Place 22 additional roadside & off-path detour wildlife actors along the rest of the route
+    const restCount = options?.isFirstRun ? 12 : 22;
+    for (let i = 0; i < restCount; i++) {
+      const z = 72 + (i / restCount) * (trail.trailLength - 135) + randRange(rng, -14, 14);
       const s = sampleTrailAtZ(z, trail);
       const isOffPathDetour = i % 4 === 3;
       const isRareSlot = i % 3 === 2 || isOffPathDetour;
-      const isGolden = i === 7 || i === 15 || i === 22;
+      const isGolden = i === 6 || i === 14 || i === 20;
       const sp = isRareSlot
-        ? i === 15 && biomeId === 'indus_river'
+        ? i === 14 && biomeId === 'indus_river'
           ? 'indus_dolphin_npc'
           : rarePool[i % rarePool.length]
         : commonPool[i % commonPool.length];
       const isWaterSp = sp === 'river_fish' || sp === 'indus_dolphin_npc';
       const side = i % 2 === 0 ? -1 : 1;
       const latOffset = isWaterSp && s.isWater
-        ? side * randRange(rng, 2.5, 5.5)
+        ? side * randRange(rng, 2.5, 5.2)
         : isOffPathDetour
-          ? side * randRange(rng, 18, 29)
-          : side * randRange(rng, 8.5, 16.5);
+          ? side * randRange(rng, s.halfWidth + 8.5, s.halfWidth + 16)
+          : side * randRange(rng, s.halfWidth + 2.8, s.halfWidth + 7.2);
       const x = s.centerX + latOffset;
       const y = isWaterSp ? WATER_LEVEL - 0.1 : getTerrainHeight(x, z, terrain);
       const predKind: NpcActor['kind'] =
@@ -491,8 +585,10 @@ export function generateWorldLayout(
       });
     }
 
-    // Add 2 angry blocking animals directly near the trail at mid/late sections
-    const blockZs = [Math.round(trail.trailLength * 0.38), Math.round(trail.trailLength * 0.76)];
+    // Add angry blocking animals near the trail at mid/late sections
+    const blockZs = options?.isFirstRun
+      ? [Math.round(trail.trailLength * 0.62)]
+      : [Math.round(trail.trailLength * 0.38), Math.round(trail.trailLength * 0.76)];
     blockZs.forEach((bz, idx) => {
       const s = sampleTrailAtZ(bz, trail);
       const sp: NpcSpeciesId =
@@ -527,31 +623,45 @@ export function generateWorldLayout(
       });
     });
 
-    // Instanced roadside trees & rocks outside the trail roadbed
+    const isInsideRiskCorridor = (px: number, pz: number) => {
+      if (!trail.riskRoutes) return false;
+      const ps = sampleTrailAtZ(pz, trail);
+      return trail.riskRoutes.some((rr) => {
+        if (pz < rr.startZ - 8 || pz > rr.endZ + 8) return false;
+        const bIn = Math.min(1, Math.max(0, (pz - (rr.startZ - 6)) / 14));
+        const bOut = Math.min(1, Math.max(0, (rr.endZ + 6 - pz) / 14));
+        const rrX = ps.centerX + rr.offsetX * Math.min(bIn, bOut);
+        return Math.abs(px - rrX) <= rr.halfWidth + 2.1;
+      });
+    };
+
+    // Instanced roadside trees & rocks closing in around the winding trail
     const treeSpots: Array<{ x: number; z: number; scale: number; rot: number }> = [];
-    const treeCount = biomeId === 'thar_desert' ? 180 : biomeId === 'deosai_plateau' ? 140 : 400;
+    const treeCount = biomeId === 'thar_desert' ? 200 : biomeId === 'deosai_plateau' ? 170 : 540;
     for (let i = 0; i < treeCount; i++) {
       const z = randRange(rng, -40, trail.trailLength + 60);
       const s = sampleTrailAtZ(z, trail);
       if (s.isWater || s.isBridge) continue;
       const side = i % 2 === 0 ? -1 : 1;
-      const x = s.centerX + side * randRange(rng, s.halfWidth + 4.5, 110);
-      if (getGroundSlope(x, z, terrain) > 1.4) continue;
+      const x = s.centerX + side * randRange(rng, s.halfWidth + 2.2, 92);
+      if (isInsideRiskCorridor(x, z)) continue;
+      if (getGroundSlope(x, z, terrain) > 1.45) continue;
       treeSpots.push({
         x,
         z,
-        scale: randRange(rng, 0.85, 1.65),
+        scale: randRange(rng, 0.9, 1.75),
         rot: randRange(rng, 0, Math.PI * 2),
       });
     }
 
     const rockSpots: Array<{ x: number; z: number; scale: number; rot: number }> = [];
-    for (let i = 0; i < 250; i++) {
+    for (let i = 0; i < 270; i++) {
       const z = randRange(rng, -40, trail.trailLength + 60);
       const s = sampleTrailAtZ(z, trail);
       if (s.isWater || s.isBridge) continue;
       const side = i % 2 === 0 ? -1 : 1;
-      const x = s.centerX + side * randRange(rng, s.halfWidth + 3.5, 115);
+      const x = s.centerX + side * randRange(rng, s.halfWidth + 2.0, 95);
+      if (isInsideRiskCorridor(x, z)) continue;
       rockSpots.push({
         x,
         z,

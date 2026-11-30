@@ -87,8 +87,8 @@ export const LANDING_FAQS = [
     a: 'Drive a Karakoram 4×4 Jeep, Trail Bike, or Indus River Boat along a winding 2 km trail with fallen logs, rockslides, narrow bridges, storms, night sections, and patrolling poacher trucks. Hold wildlife in the viewfinder (~1s) for automatic shots, risk off-path detours for 2.2× Golden Variants, earn coins & stars, and upgrade your armor, fuel tank, camera lens, and repair kit.',
   },
   {
-    q: 'Can I create a free account and submit game feedback?',
-    a: 'Yes! Create a free Ranger account with Email & Password (zero confirmation emails) to unlock gameplay, sync your XP and wildlife unlocks in Supabase PostgreSQL, and submit post-game ratings and comments backed up to Supabase and Google Sheets.',
+    q: 'Do I need an account to play?',
+    a: 'No sign-up is required to start playing—jump straight in as a Guest! When you earn a score or coins, you can optionally create a free Ranger profile (saved in Supabase when configured, or locally in your browser) and submit feedback.',
   },
 ];
 

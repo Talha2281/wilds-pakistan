@@ -1,12 +1,15 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { AuthModal } from './components/AuthModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { AuthAccount, loadActiveAccount } from './data/auth';
 import { useLanguage } from './data/i18n';
 import { normalizeGameMode } from './data/records';
-import { GamePage } from './pages/GamePage';
 import { LandingPage } from './pages/LandingPage';
 import { GameMode } from './types/game';
+
+const GamePage = lazy(() =>
+  import('./pages/GamePage').then((m) => ({ default: m.GamePage })),
+);
 
 function isGameRoute(pathname: string): boolean {
   return /\/game\/?(index\.html)?$/i.test(pathname);
@@ -41,10 +44,6 @@ export default function App() {
   const [account, setAccount] = useState<AuthAccount | null>(() => loadActiveAccount());
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authPrompt, setAuthPrompt] = useState('');
-  const [pendingNav, setPendingNav] = useState<{
-    mode?: GameMode;
-    opts?: { daily?: boolean };
-  } | null>(null);
 
   useEffect(() => {
     const onPop = () => {
@@ -74,15 +73,8 @@ export default function App() {
     window.scrollTo(0, 0);
   };
 
+  // Guests can jump directly into gameplay with zero forced sign-up gate
   const requestNavigateToGame = (mode?: GameMode, opts?: { daily?: boolean }) => {
-    if (!account) {
-      setPendingNav({ mode, opts });
-      setAuthPrompt(
-        'Please sign in or create your free Ranger account to enter the wilderness and save your XP.',
-      );
-      setShowAuthModal(true);
-      return;
-    }
     performNavigateToGame(mode, opts);
   };
 
@@ -90,7 +82,6 @@ export default function App() {
     const homeUrl = window.location.pathname.replace(/\/game\/?(index\.html)?$/i, '/');
     window.history.pushState({}, '', homeUrl || '/');
     setOnGame(false);
-    setPendingNav(null);
     window.scrollTo(0, 0);
   };
 
@@ -99,60 +90,55 @@ export default function App() {
     if (next) {
       setShowAuthModal(false);
       setAuthPrompt('');
-      if (pendingNav) {
-        const target = pendingNav;
-        setPendingNav(null);
-        performNavigateToGame(target.mode, target.opts);
-      }
     }
   };
 
-  const openAuthModal = () => {
-    setPendingNav(null);
-    setAuthPrompt('');
+  const openAuthModal = (customPrompt?: string) => {
+    setAuthPrompt(typeof customPrompt === 'string' ? customPrompt : '');
     setShowAuthModal(true);
   };
 
   return (
     <>
       {onGame ? (
-        account ? (
+        <Suspense
+          fallback={
+            <div className="flex min-h-screen items-center justify-center bg-slate-950 text-sm font-semibold text-emerald-300">
+              Loading 3D Wilderness...
+            </div>
+          }
+        >
           <GamePage
             account={account}
-            onOpenAuth={openAuthModal}
+            onOpenAuth={() => openAuthModal('Create a free account or sign in to save your score, coins & XP.')}
             initialMode={presetMode}
             initialDaily={presetDaily}
             onNavigateHome={navigateToHome}
           />
-        ) : (
-          <div className="min-h-screen bg-slate-950 text-slate-100">
-            <AuthModal
-              account={null}
-              allowClose={false}
-              promptMessage="Authentication required: please sign in or create a free Ranger account before entering the wilderness."
-              onNavigateHome={navigateToHome}
-              onAuthChange={handleAuthChange}
-              onClose={() => {}}
-            />
-          </div>
-        )
+        </Suspense>
       ) : (
         <LandingPage
           account={account}
-          onOpenAuth={openAuthModal}
+          onOpenAuth={() => openAuthModal()}
           onNavigateGame={requestNavigateToGame}
         />
       )}
 
-      {showAuthModal && !(onGame && !account) && (
+      {showAuthModal && (
         <AuthModal
           account={account}
           promptMessage={authPrompt || undefined}
           allowClose
+          onPlayAsGuest={() => {
+            setShowAuthModal(false);
+            setAuthPrompt('');
+            if (!onGame) {
+              performNavigateToGame();
+            }
+          }}
           onAuthChange={handleAuthChange}
           onClose={() => {
             setShowAuthModal(false);
-            setPendingNav(null);
             setAuthPrompt('');
           }}
         />

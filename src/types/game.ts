@@ -315,7 +315,7 @@ export interface ExpeditionTrailData {
   biomeId: BiomeId;
   seed: number;
   trailLength: number;
-  controlPoints: Array<{ z: number; x: number; elev: number }>;
+  controlPoints: Array<{ z: number; x: number; elev: number; halfWidth?: number }>;
   hazards: ExpeditionHazard[];
   pickups: ExpeditionPickup[];
   ramps: ExpeditionRamp[];
@@ -324,6 +324,16 @@ export interface ExpeditionTrailData {
   poacherTrucks: PoacherTruckState[];
   stormBands: Array<{ startZ: number; endZ: number }>;
   nightBands: Array<{ startZ: number; endZ: number }>;
+  riskRoutes: Array<{
+    id?: string;
+    startZ: number;
+    endZ: number;
+    offsetX: number;
+    halfWidth: number;
+    bonusScore: number;
+    label?: string;
+    triggered?: boolean;
+  }>;
   bridgeSegments: Array<{
     startZ: number;
     endZ: number;
@@ -592,6 +602,8 @@ export interface SimSnapshot {
   checkpointsTotal: number;
   difficultyFactor: number;
   difficultyTier: 'Easy' | 'Medium' | 'Hard' | 'Expert';
+  onRiskRoute: boolean;
+  riskRoutesTaken: number;
 }
 
 export interface PlayerRecord {

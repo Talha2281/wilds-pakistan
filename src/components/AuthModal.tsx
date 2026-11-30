@@ -16,11 +16,13 @@ import {
   signOutAccount,
   signUpFreeAccount,
 } from '../data/auth';
+import { isSupabaseConfigured } from '../data/supabaseClient';
 
 interface AuthModalProps {
   account: AuthAccount | null;
   promptMessage?: string;
   allowClose?: boolean;
+  onPlayAsGuest?: () => void;
   onNavigateHome?: () => void;
   onAuthChange: (account: AuthAccount | null) => void;
   onClose: () => void;
@@ -30,6 +32,7 @@ export function AuthModal({
   account,
   promptMessage,
   allowClose = true,
+  onPlayAsGuest,
   onNavigateHome,
   onAuthChange,
   onClose,
@@ -77,9 +80,11 @@ export function AuthModal({
       <div className="w-full max-w-md rounded-2xl border border-emerald-400/35 bg-slate-900 p-6 text-slate-100 shadow-2xl">
         <div className="flex items-start justify-between gap-3 border-b border-white/10 pb-4">
           <div>
-            <h2 className="text-lg font-bold text-white">Ranger Account (Secure Login)</h2>
+            <h2 className="text-lg font-bold text-white">Ranger Account</h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              Instant signup with zero confirmation emails — saved securely in database.
+              {isSupabaseConfigured
+                ? 'Optional free account — saved in Supabase with no confirmation emails.'
+                : 'Optional local profile — saves encrypted in this browser while playing.'}
             </p>
           </div>
           {allowClose && (
@@ -264,9 +269,30 @@ export function AuthModal({
             </form>
 
             <div className="rounded-xl border border-white/10 bg-slate-950/70 px-3 py-2 text-[11px] text-slate-400">
-              <strong className="text-slate-200">Where login is saved:</strong> Encrypted bcrypt password &amp; XP profile are stored in{' '}
-              <span className="text-emerald-300">Supabase PostgreSQL</span> (<code className="text-slate-300">player_accounts</code>) — zero confirmation emails sent.
+              <strong className="text-slate-200">Where login is saved:</strong>{' '}
+              {isSupabaseConfigured ? (
+                <>
+                  Encrypted password &amp; XP profile sync to{' '}
+                  <span className="text-emerald-300">Supabase PostgreSQL</span> (
+                  <code className="text-slate-300">player_accounts</code>) with no confirmation emails.
+                </>
+              ) : (
+                <>
+                  Supabase keys are not configured in this build, so credentials &amp; progress stay encrypted in your{' '}
+                  <span className="text-amber-300">browser storage</span> on this device.
+                </>
+              )}
             </div>
+
+            {onPlayAsGuest && (
+              <button
+                type="button"
+                onClick={onPlayAsGuest}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-400/40 bg-emerald-500/10 py-2.5 text-xs font-bold text-emerald-200 hover:bg-emerald-500/20"
+              >
+                <span>Play as Guest (No Sign-Up Needed)</span>
+              </button>
+            )}
 
             {!allowClose && onNavigateHome && (
               <button

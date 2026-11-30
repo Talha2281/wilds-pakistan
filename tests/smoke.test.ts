@@ -10,11 +10,18 @@ import {
   recordFeedbackSubmitted,
   shouldPromptForFeedback,
 } from '../src/data/feedback';
+import {
+  awardExpeditionRewards,
+  getNextUnlockTarget,
+  isBiomeUnlockedInExpedition,
+  loadProgression,
+} from '../src/data/progression';
 import { buildRecordSummary } from '../src/data/records';
 import { VEHICLE_ORDER, VEHICLES } from '../src/data/vehicles';
 import {
   computeProgressiveDifficulty,
   generateExpeditionTrail,
+  getExpeditionGoalMeta,
   sampleTrailAtZ,
 } from '../src/sim/expeditionTrail';
 import {
@@ -725,24 +732,31 @@ function runSmokeTests() {
     'Vehicle flip must emit vehicle_flip event',
   );
 
-  // 14c. Fixed Biome Track + Strict Track Confinement + Jump Over Hindrance + Per-Vehicle Sounds
-  const fixedA = generateExpeditionTrail(1111, 'ziarat_juniper', 1);
-  const fixedB = generateExpeditionTrail(9999, 'ziarat_juniper', 3);
-  assert.equal(
-    fixedA.controlPoints.length,
-    fixedB.controlPoints.length,
-    'Same biome must produce identical fixed track control point length across seeds',
+  // 14c. Seeded Trail Variation + Deterministic Daily Route + Early Wildlife + First-Run & Risk Shortcut
+  const dailyA = generateExpeditionTrail(4242, 'ziarat_juniper', 1);
+  const dailyB = generateExpeditionTrail(4242, 'ziarat_juniper', 1);
+  const variedC = generateExpeditionTrail(9999, 'ziarat_juniper', 1);
+  assert.deepEqual(
+    dailyA.controlPoints,
+    dailyB.controlPoints,
+    'Same seed + biome (Daily Expedition) must produce deterministic identical trail geometry',
   );
   assert.deepEqual(
-    fixedA.controlPoints,
-    fixedB.controlPoints,
-    'Same biome must follow identical fixed track coordinates regardless of seed/round',
+    dailyA.hazards.map((h) => ({ kind: h.kind, x: h.x, z: h.z, width: h.width })),
+    dailyB.hazards.map((h) => ({ kind: h.kind, x: h.x, z: h.z, width: h.width })),
+    'Same seed + biome must preserve deterministic hazards for shared daily runs',
   );
-  assert.deepEqual(
-    fixedA.hazards.map((h) => ({ kind: h.kind, x: h.x, z: h.z, width: h.width })),
-    fixedB.hazards.map((h) => ({ kind: h.kind, x: h.x, z: h.z, width: h.width })),
-    'Same biome must preserve fixed track hindrances across runs',
+  assert.notDeepEqual(
+    dailyA.controlPoints.map((c) => Number(c.x.toFixed(2))),
+    variedC.controlPoints.map((c) => Number(c.x.toFixed(2))),
+    'Different seeds must generate distinct winding trail variations per run',
   );
+  assert.ok(dailyA.riskRoutes.length >= 1, 'Expedition trail must include at least 1 risk shortcut route');
+
+  const firstRunTrail = generateExpeditionTrail(4242, 'ziarat_juniper', 1, { isFirstRun: true });
+  const firstRunGoal = getExpeditionGoalMeta('ziarat_juniper', 4242, true);
+  assert.equal(firstRunTrail.trailLength, 950, 'First run must generate a short 950m starter trail');
+  assert.equal(firstRunGoal.targetPhotoCount, 2, 'First run goal must require 2 easy wildlife photos');
 
   const simTrack = new GameSimulation({
     mode: 'jungle_expedition',
@@ -752,6 +766,13 @@ function runSmokeTests() {
     seed: 1234,
     startPlaying: true,
   });
+  const earlyWildlife = simTrack.layout.npcs.filter(
+    (n) => n.kind === 'prey' && n.z >= 16 && n.z <= 50,
+  );
+  assert.ok(
+    earlyWildlife.length >= 2,
+    `Jungle Expedition must spawn >= 2 visible wildlife actors in the first 50m (found ${earlyWildlife.length})`,
+  );
   for (let i = 0; i < 65; i++) {
     simTrack.step(0.05, { ...IDLE_INPUT, moveZ: 1, moveX: 1, cameraYaw: 0 });
   }
@@ -962,6 +983,94 @@ function runSmokeTests() {
     'Higher difficulty tiers must scale challenge while boosting rewards',
   );
 
+  // Guaranteed surprise event (>42% trail), Risk Shortcut Route entry, & Progressive Biome Unlock
+  const simSurprise = new GameSimulation({
+    mode: 'jungle_expedition',
+    animalId: 'ranger',
+    biomeId: 'ziarat_juniper',
+    vehicleId: 'jeep',
+    seed: 7788,
+    startPlaying: true,
+  });
+  const sTrail = simSurprise.layout.terrain.expeditionTrail!;
+  const risk = sTrail.riskRoutes[0];
+  assert.ok(risk, 'Trail must provide a risk shortcut fork');
+  const riskMidZ = (risk.startZ + risk.endZ) * 0.5;
+  const riskMidX = sampleTrailAtZ(riskMidZ, sTrail).centerX + risk.offsetX;
+  simSurprise.playerX = riskMidX;
+  simSurprise.playerZ = riskMidZ;
+  simSurprise.playerSpeed = 12;
+  simSurprise.pendingEvents.length = 0;
+  simSurprise.step(0.05, IDLE_INPUT);
+  const riskSnap = simSurprise.getSnapshot();
+  assert.equal(riskSnap.onRiskRoute, true, 'Driving onto the risk shortcut path must flag onRiskRoute');
+  assert.ok(riskSnap.riskRoutesTaken >= 1, 'Entering a risk shortcut must increment riskRoutesTaken');
+
+  // Drive past 42% mark to trigger the guaranteed per-run Surprise Event
+  const pastMidZ = sTrail.trailLength * 0.46;
+  const midSample = sampleTrailAtZ(pastMidZ, sTrail);
+  simSurprise.crashTimer = 0;
+  simSurprise.crashRecoveryGrace = 0;
+  simSurprise.vehicleFlipped = false;
+  simSurprise.playerX = midSample.centerX;
+  simSurprise.playerZ = pastMidZ;
+  simSurprise.surpriseEventTriggered = false;
+  simSurprise.pendingEvents.length = 0;
+  simSurprise.step(0.05, IDLE_INPUT);
+  assert.equal(simSurprise.surpriseEventTriggered, true, 'Crossing 42% trail distance must trigger a guaranteed surprise event');
+  assert.ok(
+    simSurprise.pendingEvents.some((e) => e.type === 'event_alert'),
+    'Guaranteed surprise event must emit an event_alert',
+  );
+
+  // Progression: first victory in ziarat_juniper unlocks northern_mountains & reports Bike unlock target
+  const origLS = (globalThis as { localStorage?: Storage }).localStorage;
+  const progMem = new Map<string, string>();
+  (globalThis as { localStorage: Storage }).localStorage = {
+    get length() {
+      return progMem.size;
+    },
+    clear() {
+      progMem.clear();
+    },
+    getItem(k: string) {
+      return progMem.has(k) ? progMem.get(k)! : null;
+    },
+    key(index: number) {
+      return Array.from(progMem.keys())[index] ?? null;
+    },
+    removeItem(k: string) {
+      progMem.delete(k);
+    },
+    setItem(k: string, v: string) {
+      progMem.set(k, String(v));
+    },
+  };
+  try {
+    const startProg = loadProgression();
+    assert.equal(isBiomeUnlockedInExpedition('ziarat_juniper', startProg), true);
+    assert.equal(isBiomeUnlockedInExpedition('northern_mountains', startProg), false);
+    const nextTarget = getNextUnlockTarget(startProg);
+    assert.ok(nextTarget && nextTarget.vehicleId === 'bike' && nextTarget.unlockCoins === 120, 'First unlock target must be the 120-coin Bike');
+    const afterWin = awardExpeditionRewards({
+      xpDelta: 120,
+      coinsDelta: 30,
+      biomeId: 'ziarat_juniper',
+      score: 1450,
+      distanceMeters: 950,
+      starsEarned: 3,
+      victory: true,
+    });
+    assert.equal(afterWin.newlyUnlockedBiome, 'northern_mountains', 'Completing Ziarat Juniper must unlock Northern Mountains');
+    assert.equal(afterWin.bestByBiome.ziarat_juniper?.bestStars, 3, 'Best stars per biome must be recorded');
+  } finally {
+    if (origLS === undefined) {
+      delete (globalThis as { localStorage?: Storage }).localStorage;
+    } else {
+      (globalThis as { localStorage: Storage }).localStorage = origLS;
+    }
+  }
+
   // 15. Post-Game Feedback builder, README & SEO/AEO/GEO verification
   const fb = buildFeedbackEntry({
     playerName: '  Amina Khan  ',
@@ -1018,9 +1127,15 @@ function runSmokeTests() {
   const authSrc = fs.readFileSync(path.join(rootDir, 'src/data/auth.ts'), 'utf8');
   assert.ok(authSrc.includes('fetchJsonSafe'), 'src/data/auth.ts must guard /api fetches with fetchJsonSafe');
   const appSrc = fs.readFileSync(path.join(rootDir, 'src/App.tsx'), 'utf8');
+  const authModalSrc = fs.readFileSync(path.join(rootDir, 'src/components/AuthModal.tsx'), 'utf8');
   assert.ok(
-    appSrc.includes('allowClose={false}') && appSrc.includes('requestNavigateToGame'),
-    'src/App.tsx must enforce Login Gate before entering Wilderness or /game/',
+    appSrc.includes('onPlayAsGuest') && appSrc.includes('lazy(') && authModalSrc.includes('onPlayAsGuest'),
+    'src/App.tsx & AuthModal.tsx must support frictionless Play as Guest and lazy code-splitting',
+  );
+  assert.ok(
+    !authModalSrc.includes('animate-pulse') && !authModalSrc.includes('backdrop-blur') &&
+      !gamePageSrc.includes('animate-pulse') && !gamePageSrc.includes('backdrop-blur'),
+    'UI modals and pages must not use animate-pulse or backdrop-blur',
   );
 
   console.log(
