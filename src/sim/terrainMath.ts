@@ -1,5 +1,14 @@
 import { BIOMES } from '../data/biomes';
-import { AnimalId, BiomeId, GameMode, NpcActor, NpcSpeciesId, WorldItem } from '../types/game';
+import {
+  AnimalId,
+  BiomeId,
+  ExpeditionTrailData,
+  GameMode,
+  NpcActor,
+  NpcSpeciesId,
+  WorldItem,
+} from '../types/game';
+import { generateExpeditionTrail, sampleTrailAtZ } from './expeditionTrail';
 import { createRng, fbm2D, randRange } from './prng';
 
 // Vastly expanded 5 Pakistani biomes (~2.6x playable area vs previous 235m)
@@ -16,6 +25,7 @@ export interface TerrainConfig {
   oasisX: number;
   oasisZ: number;
   oasisRadius: number;
+  expeditionTrail?: ExpeditionTrailData;
 }
 
 export interface WorldLayout {
@@ -50,6 +60,44 @@ export function getRiverCenterX(z: number, cfg: TerrainConfig): number {
 }
 
 export function getTerrainHeight(x: number, z: number, cfg: TerrainConfig): number {
+  if (cfg.expeditionTrail) {
+    const trail = cfg.expeditionTrail;
+    const s = sampleTrailAtZ(z, trail);
+    const dx = Math.abs(x - s.centerX);
+    const shoulderStart = s.halfWidth + 1.2;
+    const shoulderEnd = s.halfWidth + 15.0;
+
+    let roadH = s.elevation;
+    if (s.isBridge) {
+      if (dx <= s.halfWidth + 0.35) {
+        return s.elevation;
+      }
+      if (s.isWater) {
+        // Real river gorge flowing beneath every river bridge across the terrain width
+        return -1.65;
+      }
+      const canyon = Math.min(1, (dx - s.halfWidth) / 14);
+      const sideCliff = canyon > 0.55 ? (canyon - 0.55) * 14 : -3.4 * (1 - canyon);
+      return s.elevation - 2.2 + sideCliff;
+    }
+
+    if (s.isWater) {
+      return -1.65;
+    }
+
+    if (dx <= shoulderStart) {
+      return roadH;
+    }
+
+    const biome = BIOMES[cfg.biomeId];
+    const bankNoise =
+      fbm2D(x * 0.015, z * 0.015, cfg.seed + 71, 3) * (biome.terrainAmplitude * 0.72);
+    const t = Math.min(1, (dx - shoulderStart) / (shoulderEnd - shoulderStart));
+    const smoothT = t * t * (3 - 2 * t);
+    const ridgeBoost = dx > 28 ? Math.pow((dx - 28) / 36, 1.5) * (cfg.biomeId === 'northern_mountains' ? 14 : 6.5) : 0;
+    return roadH + (bankNoise + 2.2 + ridgeBoost) * smoothT;
+  }
+
   const biome = BIOMES[cfg.biomeId];
   const distFromCenter = Math.hypot(x, z);
 
@@ -111,6 +159,59 @@ export function getGroundSlope(x: number, z: number, cfg: TerrainConfig): number
   const hx = getTerrainHeight(x + eps, z, cfg) - getTerrainHeight(x - eps, z, cfg);
   const hz = getTerrainHeight(x, z + eps, cfg) - getTerrainHeight(x, z - eps, cfg);
   return Math.hypot(hx, hz) / (2 * eps);
+}
+
+export interface WorldRiverBridge {
+  x: number;
+  z: number;
+  spanWidth: number;
+  deckHalfZ: number;
+  deckY: number;
+  heading: number;
+}
+
+const WORLD_BRIDGE_ZS = [-115, 28, 135];
+
+export function getWorldRiverBridges(cfg: TerrainConfig): WorldRiverBridge[] {
+  if (cfg.expeditionTrail || !BIOMES[cfg.biomeId].hasRiver) return [];
+  const spanWidth = Math.max(22, cfg.riverWidth * 2.25);
+  return WORLD_BRIDGE_ZS.map((bz) => {
+    const cx = getRiverCenterX(bz, cfg);
+    const dx = getRiverCenterX(bz + 4, cfg) - getRiverCenterX(bz - 4, cfg);
+    const riverTangent = Math.atan2(dx, 8);
+    return {
+      x: cx,
+      z: bz,
+      spanWidth,
+      deckHalfZ: 3.1,
+      deckY: WATER_LEVEL + 1.05,
+      heading: riverTangent,
+    };
+  });
+}
+
+export function getWorldBridgeDeckHeightAt(
+  x: number,
+  z: number,
+  cfg: TerrainConfig,
+): number | null {
+  const bridges = getWorldRiverBridges(cfg);
+  for (const br of bridges) {
+    const dx = x - br.x;
+    const dz = z - br.z;
+    const cosH = Math.cos(br.heading);
+    const sinH = Math.sin(br.heading);
+    const localAlongBridge = dx * cosH - dz * sinH;
+    const localWidth = dx * sinH + dz * cosH;
+    const halfSpan = br.spanWidth * 0.5;
+    if (Math.abs(localAlongBridge) <= halfSpan + 1.2 && Math.abs(localWidth) <= br.deckHalfZ) {
+      const rampDist = 3.2;
+      const edgeFrac = Math.min(1, (halfSpan + 1.2 - Math.abs(localAlongBridge)) / rampDist);
+      const bankH = Math.max(WATER_LEVEL + 0.15, getTerrainHeight(x, z, cfg));
+      return bankH + (br.deckY - bankH) * edgeFrac;
+    }
+  }
+  return null;
 }
 
 function findValidSpot(
@@ -313,6 +414,162 @@ export function generateWorldLayout(
   const biome = BIOMES[biomeId];
   const isAquaticPlayer = animalId === 'indus_dolphin';
 
+  if (mode === 'jungle_expedition') {
+    const trail = generateExpeditionTrail(seed, biomeId, round);
+    terrain.expeditionTrail = trail;
+    const startSample = sampleTrailAtZ(0, trail);
+    const playerStart = {
+      x: startSample.centerX,
+      z: 0,
+      heading: startSample.tangentAngle,
+    };
+
+    const npcs: NpcActor[] = [];
+    const items: WorldItem[] = [];
+    const biomeCommon: Record<BiomeId, NpcSpeciesId[]> = {
+      northern_mountains: ['ibex', 'marmot', 'markhor_npc'],
+      deosai_plateau: ['marmot', 'ibex'],
+      ziarat_juniper: ['markhor_npc', 'gazelle'],
+      indus_river: ['gazelle', 'marmot', 'river_fish', 'indus_dolphin_npc'],
+      thar_desert: ['gazelle', 'marmot'],
+    };
+    const rarePool: NpcSpeciesId[] = [
+      'snow_leopard_npc',
+      'brown_bear_npc',
+      'markhor_npc',
+      'indus_dolphin_npc',
+    ];
+    const commonPool = biomeCommon[biomeId];
+
+    // Place 24 roadside & off-path detour wildlife actors along the route
+    for (let i = 0; i < 24; i++) {
+      const z = 95 + (i / 24) * (trail.trailLength - 180) + randRange(rng, -18, 18);
+      const s = sampleTrailAtZ(z, trail);
+      const isOffPathDetour = i % 4 === 3;
+      const isRareSlot = i % 3 === 2 || isOffPathDetour;
+      const isGolden = i === 7 || i === 15 || i === 22;
+      const sp = isRareSlot
+        ? i === 15 && biomeId === 'indus_river'
+          ? 'indus_dolphin_npc'
+          : rarePool[i % rarePool.length]
+        : commonPool[i % commonPool.length];
+      const isWaterSp = sp === 'river_fish' || sp === 'indus_dolphin_npc';
+      const side = i % 2 === 0 ? -1 : 1;
+      const latOffset = isWaterSp && s.isWater
+        ? side * randRange(rng, 2.5, 5.5)
+        : isOffPathDetour
+          ? side * randRange(rng, 18, 29)
+          : side * randRange(rng, 8.5, 16.5);
+      const x = s.centerX + latOffset;
+      const y = isWaterSp ? WATER_LEVEL - 0.1 : getTerrainHeight(x, z, terrain);
+      const predKind: NpcActor['kind'] =
+        sp === 'snow_leopard_npc' || sp === 'brown_bear_npc' ? 'predator' : 'prey';
+
+      npcs.push({
+        id: `exp-npc-${i}`,
+        kind: predKind,
+        species: sp,
+        name: `${isGolden ? 'Golden ' : ''}${getSpeciesDisplayName(sp)}`,
+        x,
+        y,
+        z,
+        vx: 0,
+        vz: 0,
+        heading: randRange(rng, 0, Math.PI * 2),
+        radius: getNpcRadius(sp, predKind),
+        gait: isWaterSp ? 'swim' : 'idle',
+        aiState: 'wander',
+        stateTimer: randRange(rng, 1.5, 4),
+        zigZagPhase: randRange(rng, 0, Math.PI * 2),
+        hopPhase: 0,
+        health: 100,
+        photographed: false,
+        isGolden,
+        isOffPathDetour,
+        homeX: x,
+        homeZ: z,
+      });
+    }
+
+    // Add 2 angry blocking animals directly near the trail at mid/late sections
+    const blockZs = [Math.round(trail.trailLength * 0.38), Math.round(trail.trailLength * 0.76)];
+    blockZs.forEach((bz, idx) => {
+      const s = sampleTrailAtZ(bz, trail);
+      const sp: NpcSpeciesId =
+        biomeId === 'deosai_plateau'
+          ? 'brown_bear_npc'
+          : biomeId === 'northern_mountains'
+            ? 'snow_leopard_npc'
+            : 'markhor_npc';
+      const x = s.centerX + (idx % 2 === 0 ? -1.4 : 1.4);
+      npcs.push({
+        id: `exp-blocker-${idx}`,
+        kind: 'predator',
+        species: sp,
+        name: `Territorial ${getSpeciesDisplayName(sp)}`,
+        x,
+        y: getTerrainHeight(x, bz, terrain),
+        z: bz,
+        vx: 0,
+        vz: 0,
+        heading: Math.PI,
+        radius: getNpcRadius(sp, 'predator') + 0.35,
+        gait: 'idle',
+        aiState: 'wander',
+        stateTimer: 5,
+        zigZagPhase: 0,
+        hopPhase: 0,
+        health: 100,
+        photographed: false,
+        isBlockingPath: true,
+        homeX: x,
+        homeZ: bz,
+      });
+    });
+
+    // Instanced roadside trees & rocks outside the trail roadbed
+    const treeSpots: Array<{ x: number; z: number; scale: number; rot: number }> = [];
+    const treeCount = biomeId === 'thar_desert' ? 180 : biomeId === 'deosai_plateau' ? 140 : 400;
+    for (let i = 0; i < treeCount; i++) {
+      const z = randRange(rng, -40, trail.trailLength + 60);
+      const s = sampleTrailAtZ(z, trail);
+      if (s.isWater || s.isBridge) continue;
+      const side = i % 2 === 0 ? -1 : 1;
+      const x = s.centerX + side * randRange(rng, s.halfWidth + 4.5, 110);
+      if (getGroundSlope(x, z, terrain) > 1.4) continue;
+      treeSpots.push({
+        x,
+        z,
+        scale: randRange(rng, 0.85, 1.65),
+        rot: randRange(rng, 0, Math.PI * 2),
+      });
+    }
+
+    const rockSpots: Array<{ x: number; z: number; scale: number; rot: number }> = [];
+    for (let i = 0; i < 250; i++) {
+      const z = randRange(rng, -40, trail.trailLength + 60);
+      const s = sampleTrailAtZ(z, trail);
+      if (s.isWater || s.isBridge) continue;
+      const side = i % 2 === 0 ? -1 : 1;
+      const x = s.centerX + side * randRange(rng, s.halfWidth + 3.5, 115);
+      rockSpots.push({
+        x,
+        z,
+        scale: randRange(rng, 0.75, 2.2),
+        rot: randRange(rng, 0, Math.PI * 2),
+      });
+    }
+
+    return {
+      terrain,
+      playerStart,
+      npcs,
+      items,
+      treeSpots,
+      rockSpots,
+    };
+  }
+
   // Unique random start position far from any prior spawn in the session
   const startPos = findValidSpot(
     rng,
@@ -357,7 +614,7 @@ export function generateWorldLayout(
   }
 
   const preyPool = getBiomePreySpecies(biomeId);
-  const landPreyCount = mode === 'photo_safari' ? 24 : 20 + Math.min(8, round * 2);
+  const landPreyCount = 20 + Math.min(8, round * 2);
   for (let i = 0; i < landPreyCount; i++) {
     const species = preyPool[i % preyPool.length];
     const inSector = i < 12;
@@ -418,17 +675,11 @@ export function generateWorldLayout(
     });
   }
 
-  // Wild predators in Photo Safari or Wild Life
-  if (mode === 'photo_safari' || (mode === 'wild_life' && animalId !== 'snow_leopard' && !isAquaticPlayer)) {
-    const predCount = mode === 'photo_safari' ? 8 : 3 + Math.min(4, round);
-    const safariSpecies: NpcSpeciesId[] = [
-      'snow_leopard_npc',
-      'brown_bear_npc',
-      'markhor_npc',
-      'indus_dolphin_npc',
-    ];
+  // Wild predators in Wild Life
+  if (mode === 'wild_life' && animalId !== 'snow_leopard' && !isAquaticPlayer) {
+    const predCount = 3 + Math.min(4, round);
     for (let i = 0; i < predCount; i++) {
-      const sp = mode === 'photo_safari' ? safariSpecies[i % safariSpecies.length] : getBiomePredatorSpecies(biomeId);
+      const sp = getBiomePredatorSpecies(biomeId);
       const isWaterSp = sp === 'indus_dolphin_npc';
       const predKind = isWaterSp ? 'prey' : 'predator';
       const spot = findSpacedNpcSpot(
@@ -437,9 +688,8 @@ export function generateWorldLayout(
         isWaterSp,
         playerStart.x,
         playerStart.z,
-        mode === 'photo_safari' && !isWaterSp ? 28 : 36,
+        36,
         npcs,
-        mode === 'photo_safari' && !isWaterSp ? 115 : undefined,
       );
       npcs.push({
         id: `pred-${i}`,

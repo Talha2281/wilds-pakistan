@@ -1,6 +1,6 @@
 # Wild Pakistan – The Last Wilderness
 
-> Free browser-based 3D WebGL wildlife survival, Ranger Patrol, and Photo Safari conservation game set across five iconic Pakistani ecosystems. Supports English and Urdu (اردو), offline PWA mobile installation, co-op squads, Supabase leaderboards/accounts, and Google Sheets player feedback.
+> Free browser-based 3D WebGL wildlife survival, Ranger Patrol, and Jungle Expedition vehicle adventure set across five iconic Pakistani ecosystems. Supports English and Urdu (اردو), offline PWA mobile installation, co-op squads, Supabase leaderboards/accounts, and Google Sheets player feedback.
 
 ## Canonical URLs
 - **Landing & Field Encyclopedia**: `/` (`https://talha2281.github.io/wilds-pakistan/`)
@@ -20,7 +20,7 @@
    - `[1] Binoculars`: 4.5× zoom scout & tag threats/poachers/snares (+65 pts)
    - `[2] Camera`: Document wildlife & poacher evidence (+Conservation %)
    - `[3] Tranq Dart`: Fire tranquilizer darts to sedate and arrest poachers, rescue caged wildlife, and dismantle snares
-3. **Photo Safari**: Predators remain non-aggressive. Use `Space` manual snap or steady framing, `F` 2.2× Telephoto Zoom, and `E` Wildlife Call (luring animals into a portrait pose). Scores multiply **Species Rarity** (Common 100 · Rare 220 · Legendary 400 pts) × **Composition Grade** (S-Rank 2.0× · A-Rank 1.5× · B-Rank 1.1× · C-Rank 0.7×) + 1.5× Action Pose + 2× Species of the Day + Rotating Field Challenges, exporting real JPEG snapshots and syncing totals to the Hall of Rangers leaderboard.
+3. **Jungle Expedition**: Drive a Karakoram 4×4 Jeep, Trail Bike, or Indus River Boat along a winding 2 km trail with fallen logs, rockslides, narrow bridges, storms, night sections, and poacher trucks. Aim the viewfinder (~1s auto-capture) with `F` 2.2× Telephoto Zoom and `E` Vehicle Horn, balancing fast-driving photo bonuses and off-path 2.2× Golden Variant detours against hull health and fuel. Scores multiply **Species Rarity** × **Composition Grade** (S/A/B), earn stars & coins for vehicle upgrades, export real JPEG album snapshots, and sync best score/distance per biome to the Hall of Rangers leaderboard.
 
 ## Five Pakistani Biomes (Expanded >=350m Playable Radius)
 - **Northern Mountains (Karakoram & Hunza)**: Glacial valleys, pine ridges, Markhor herds, and Legendary Snow Leopards.

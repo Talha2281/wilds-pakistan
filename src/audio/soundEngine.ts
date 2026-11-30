@@ -1,6 +1,6 @@
 import { ANIMALS } from '../data/animals';
 import { BIOMES } from '../data/biomes';
-import { AnimalId, BiomeId, GameMode, NpcSpeciesId, WeatherId } from '../types/game';
+import { AnimalId, BiomeId, GameMode, NpcSpeciesId, VehicleId, WeatherId } from '../types/game';
 
 export interface DynamicAudioEnv {
   distanceToWater: number;
@@ -10,6 +10,136 @@ export interface DynamicAudioEnv {
   speed: number;
   weather: WeatherId;
 }
+
+export interface VehicleEngineProfile {
+  idleHz: number;
+  maxHz: number;
+  harmonicRatio: number;
+  oscType: OscillatorType | 'band_saw';
+  harmonicType: OscillatorType;
+  filterType: BiquadFilterType;
+  filterBaseHz: number;
+  filterMaxHz: number;
+  filterQ: number;
+  idleGain: number;
+  driveGain: number;
+  textureBaseHz: number;
+  textureGain: number;
+  hornFreqs: [number, number];
+  hornDuration: number;
+  jumpPitchHz: number;
+}
+
+export const VEHICLE_ENGINE_PROFILES: Record<VehicleId, VehicleEngineProfile> = {
+  jeep: {
+    idleHz: 46,
+    maxHz: 148,
+    harmonicRatio: 1.5,
+    oscType: 'band_saw',
+    harmonicType: 'triangle',
+    filterType: 'lowpass',
+    filterBaseHz: 300,
+    filterMaxHz: 940,
+    filterQ: 1.2,
+    idleGain: 0.08,
+    driveGain: 0.16,
+    textureBaseHz: 480,
+    textureGain: 0.07,
+    hornFreqs: [311.13, 392.0],
+    hornDuration: 0.2,
+    jumpPitchHz: 210,
+  },
+  bike: {
+    idleHz: 78,
+    maxHz: 286,
+    harmonicRatio: 2.02,
+    oscType: 'band_saw',
+    harmonicType: 'sawtooth',
+    filterType: 'bandpass',
+    filterBaseHz: 560,
+    filterMaxHz: 1850,
+    filterQ: 1.9,
+    idleGain: 0.07,
+    driveGain: 0.15,
+    textureBaseHz: 920,
+    textureGain: 0.055,
+    hornFreqs: [659.25, 880.0],
+    hornDuration: 0.11,
+    jumpPitchHz: 340,
+  },
+  rally_car: {
+    idleHz: 62,
+    maxHz: 235,
+    harmonicRatio: 1.5,
+    oscType: 'band_saw',
+    harmonicType: 'sine',
+    filterType: 'lowpass',
+    filterBaseHz: 440,
+    filterMaxHz: 1620,
+    filterQ: 2.2,
+    idleGain: 0.08,
+    driveGain: 0.17,
+    textureBaseHz: 780,
+    textureGain: 0.075,
+    hornFreqs: [415.3, 523.25],
+    hornDuration: 0.16,
+    jumpPitchHz: 290,
+  },
+  boat: {
+    idleHz: 52,
+    maxHz: 162,
+    harmonicRatio: 0.5,
+    oscType: 'triangle',
+    harmonicType: 'sine',
+    filterType: 'lowpass',
+    filterBaseHz: 260,
+    filterMaxHz: 780,
+    filterQ: 1.1,
+    idleGain: 0.08,
+    driveGain: 0.15,
+    textureBaseHz: 660,
+    textureGain: 0.16,
+    hornFreqs: [164.81, 207.65],
+    hornDuration: 0.34,
+    jumpPitchHz: 185,
+  },
+  atv: {
+    idleHz: 58,
+    maxHz: 196,
+    harmonicRatio: 1.33,
+    oscType: 'band_saw',
+    harmonicType: 'triangle',
+    filterType: 'lowpass',
+    filterBaseHz: 380,
+    filterMaxHz: 1280,
+    filterQ: 1.5,
+    idleGain: 0.075,
+    driveGain: 0.155,
+    textureBaseHz: 620,
+    textureGain: 0.065,
+    hornFreqs: [523.25, 659.25],
+    hornDuration: 0.13,
+    jumpPitchHz: 265,
+  },
+  expedition_truck: {
+    idleHz: 33,
+    maxHz: 106,
+    harmonicRatio: 0.5,
+    oscType: 'band_saw',
+    harmonicType: 'triangle',
+    filterType: 'lowpass',
+    filterBaseHz: 210,
+    filterMaxHz: 640,
+    filterQ: 1.35,
+    idleGain: 0.1,
+    driveGain: 0.19,
+    textureBaseHz: 340,
+    textureGain: 0.085,
+    hornFreqs: [146.83, 185.0],
+    hornDuration: 0.32,
+    jumpPitchHz: 150,
+  },
+};
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -49,6 +179,17 @@ class SoundEngine {
   private lastDivingState = false;
   private prewarmed = false;
   private playingMusic = false;
+
+  // Continuous Jungle Expedition vehicle engine synthesizer nodes
+  private vehActiveId: VehicleId | null = null;
+  private vehOsc1: OscillatorNode | null = null;
+  private vehOsc2: OscillatorNode | null = null;
+  private vehFilter: BiquadFilterNode | null = null;
+  private vehGain: GainNode | null = null;
+  private vehTextureSrc: AudioBufferSourceNode | null = null;
+  private vehTextureFilter: BiquadFilterNode | null = null;
+  private vehTextureGain: GainNode | null = null;
+  private vehWasAirborne = false;
 
   public isMuted(): boolean {
     return this.muted;
@@ -242,6 +383,7 @@ class SoundEngine {
   }
 
   public stopSessionAudio(): void {
+    this.stopVehicleEngine();
     this.playingMusic = false;
     if (this.musicTimer !== null) {
       window.clearInterval(this.musicTimer);
@@ -270,6 +412,209 @@ class SoundEngine {
     this.waterGainNode = null;
     this.detailFilterNode = null;
     this.detailGainNode = null;
+  }
+
+  public stopVehicleEngine(): void {
+    for (const node of [this.vehOsc1, this.vehOsc2, this.vehTextureSrc]) {
+      if (!node) continue;
+      try {
+        node.stop();
+      } catch {
+        // ignore
+      }
+      node.disconnect();
+    }
+    this.vehFilter?.disconnect();
+    this.vehGain?.disconnect();
+    this.vehTextureFilter?.disconnect();
+    this.vehTextureGain?.disconnect();
+    this.vehOsc1 = null;
+    this.vehOsc2 = null;
+    this.vehFilter = null;
+    this.vehGain = null;
+    this.vehTextureSrc = null;
+    this.vehTextureFilter = null;
+    this.vehTextureGain = null;
+    this.vehActiveId = null;
+    this.vehWasAirborne = false;
+  }
+
+  private ensureVehicleEngineNodes(vehicleId: VehicleId): void {
+    if (!this.ctx || !this.sfxGain) return;
+    if (this.vehActiveId === vehicleId && this.vehOsc1 && this.vehGain) return;
+
+    this.stopVehicleEngine();
+    const prof = VEHICLE_ENGINE_PROFILES[vehicleId];
+    const now = this.ctx.currentTime;
+
+    const osc1 = this.ctx.createOscillator();
+    if (prof.oscType === 'band_saw' && this.bandLimitedSaw) {
+      osc1.setPeriodicWave(this.bandLimitedSaw);
+    } else {
+      osc1.type = prof.oscType === 'band_saw' ? 'sawtooth' : prof.oscType;
+    }
+    osc1.frequency.setValueAtTime(prof.idleHz, now);
+
+    const osc2 = this.ctx.createOscillator();
+    osc2.type = prof.harmonicType;
+    osc2.frequency.setValueAtTime(prof.idleHz * prof.harmonicRatio, now);
+
+    const osc2Mix = this.ctx.createGain();
+    osc2Mix.gain.value = 0.55;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = prof.filterType;
+    filter.frequency.setValueAtTime(prof.filterBaseHz, now);
+    filter.Q.value = prof.filterQ;
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+
+    osc1.connect(filter);
+    osc2.connect(osc2Mix);
+    osc2Mix.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxGain);
+
+    osc1.start(now);
+    osc2.start(now);
+
+    const texBuffer = vehicleId === 'boat' ? this.riverClipBuffer : this.noiseBuffer;
+    if (texBuffer) {
+      const texSrc = this.ctx.createBufferSource();
+      texSrc.buffer = texBuffer;
+      texSrc.loop = true;
+
+      const texFilter = this.ctx.createBiquadFilter();
+      texFilter.type = 'bandpass';
+      texFilter.frequency.setValueAtTime(prof.textureBaseHz, now);
+      texFilter.Q.value = vehicleId === 'boat' ? 0.85 : 1.1;
+
+      const texGain = this.ctx.createGain();
+      texGain.gain.setValueAtTime(0.0001, now);
+
+      texSrc.connect(texFilter);
+      texFilter.connect(texGain);
+      texGain.connect(this.sfxGain);
+      texSrc.start(now);
+
+      this.vehTextureSrc = texSrc;
+      this.vehTextureFilter = texFilter;
+      this.vehTextureGain = texGain;
+    }
+
+    this.vehOsc1 = osc1;
+    this.vehOsc2 = osc2;
+    this.vehFilter = filter;
+    this.vehGain = gain;
+    this.vehActiveId = vehicleId;
+  }
+
+  public updateVehicleEngine(
+    vehicleId: VehicleId,
+    speed: number,
+    isAirborne: boolean,
+    boostActive: boolean,
+    crashActive: boolean,
+    inWaterOrMud: boolean,
+    outOfFuel: boolean,
+  ): void {
+    if (typeof window === 'undefined') return;
+    if (!this.ctx || this.ctx.state !== 'running' || this.muted) {
+      return;
+    }
+    this.ensureVehicleEngineNodes(vehicleId);
+    if (!this.vehOsc1 || !this.vehOsc2 || !this.vehFilter || !this.vehGain) return;
+
+    const prof = VEHICLE_ENGINE_PROFILES[vehicleId];
+    const now = this.ctx.currentTime;
+    const speedRatio = Math.max(0, Math.min(1.25, Math.abs(speed) / 24));
+
+    // Landing suspension thud when touching down after jump
+    if (this.vehWasAirborne && !isAirborne && Math.abs(speed) > 2.2) {
+      this.playVehicleLanding(vehicleId);
+    }
+    this.vehWasAirborne = isAirborne;
+
+    if (outOfFuel) {
+      this.vehGain.gain.setTargetAtTime(0.0001, now, 0.12);
+      if (this.vehTextureGain) this.vehTextureGain.gain.setTargetAtTime(0.0001, now, 0.12);
+      return;
+    }
+
+    const rpmMult =
+      (crashActive ? 0.58 : 1.0) *
+      (isAirborne ? 1.16 : 1.0) *
+      (boostActive ? 1.18 : 1.0);
+    const baseFreq = (prof.idleHz + (prof.maxHz - prof.idleHz) * speedRatio) * rpmMult;
+    const filterHz =
+      (prof.filterBaseHz + (prof.filterMaxHz - prof.filterBaseHz) * Math.min(1, speedRatio)) *
+      (boostActive ? 1.24 : 1.0);
+    const targetGain =
+      (prof.idleGain + (prof.driveGain - prof.idleGain) * Math.min(1, speedRatio)) *
+      (crashActive ? 0.45 : boostActive ? 1.15 : 1.0);
+
+    this.vehOsc1.frequency.setTargetAtTime(baseFreq, now, 0.06);
+    this.vehOsc2.frequency.setTargetAtTime(baseFreq * prof.harmonicRatio, now, 0.06);
+    this.vehFilter.frequency.setTargetAtTime(filterHz, now, 0.08);
+    this.vehGain.gain.setTargetAtTime(targetGain, now, 0.08);
+
+    if (this.vehTextureGain && this.vehTextureFilter) {
+      const texIntensity = isAirborne
+        ? 0.012
+        : Math.min(0.24, prof.textureGain * Math.min(1.1, speedRatio) * (inWaterOrMud ? 1.65 : 1.0));
+      this.vehTextureGain.gain.setTargetAtTime(texIntensity, now, 0.08);
+      this.vehTextureFilter.frequency.setTargetAtTime(
+        prof.textureBaseHz * (0.75 + speedRatio * 0.65) * (inWaterOrMud ? 0.85 : 1.0),
+        now,
+        0.08,
+      );
+    }
+  }
+
+  public playVehicleJump(vehicleId: VehicleId): void {
+    this.prewarm();
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const prof = VEHICLE_ENGINE_PROFILES[vehicleId];
+    const now = this.ctx.currentTime;
+
+    const osc = this.ctx.createOscillator();
+    osc.type = vehicleId === 'bike' || vehicleId === 'rally_car' ? 'triangle' : 'sine';
+    osc.frequency.setValueAtTime(prof.jumpPitchHz * 0.8, now);
+    osc.frequency.exponentialRampToValueAtTime(prof.jumpPitchHz * 1.45, now + 0.16);
+
+    const env = this.ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(0.22, now + 0.018);
+    env.gain.linearRampToValueAtTime(0.0001, now + 0.22);
+
+    osc.connect(env);
+    env.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.24);
+  }
+
+  public playVehicleLanding(vehicleId: VehicleId): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const baseThud = vehicleId === 'expedition_truck' ? 62 : vehicleId === 'bike' ? 115 : 84;
+    this.playSoftTone(baseThud, 'sine', 0.14, 0.2, this.sfxGain, 0.006, 0.09);
+  }
+
+  public playVehicleHorn(vehicleId: VehicleId): void {
+    this.prewarm();
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const prof = VEHICLE_ENGINE_PROFILES[vehicleId];
+    const [f1, f2] = prof.hornFreqs;
+    const dur = prof.hornDuration;
+    this.playBandLimitedNote(f1, dur, 0.24, this.sfxGain);
+    this.playBandLimitedNote(f2, dur, 0.22, this.sfxGain);
+    if (vehicleId === 'bike' || vehicleId === 'atv') {
+      window.setTimeout(() => {
+        if (this.sfxGain && !this.muted) {
+          this.playBandLimitedNote(f1 * 1.03, dur * 0.85, 0.19, this.sfxGain);
+        }
+      }, 125);
+    }
   }
 
   private startBiomeAmbience(biomeId: BiomeId): void {
@@ -534,7 +879,7 @@ class SoundEngine {
     this.playingMusic = true;
     this.stepIndex = 0;
 
-    const intervalMs = mode === 'ranger_patrol' ? 320 : mode === 'photo_safari' ? 520 : 440;
+    const intervalMs = mode === 'ranger_patrol' ? 320 : mode === 'jungle_expedition' ? 390 : 440;
     this.playMusicStep();
     this.musicTimer = window.setInterval(() => {
       if (!this.playingMusic) return;
@@ -631,8 +976,8 @@ class SoundEngine {
     this.prewarm();
     if (!this.ctx || !this.sfxGain) return;
     const cfg = ANIMALS[animalId];
-    const pitchMult = mode === 'ranger_patrol' ? 1.1 : mode === 'photo_safari' ? 0.94 : 1.0;
-    const volMult = mode === 'photo_safari' ? 0.72 : mode === 'ranger_patrol' ? 0.92 : 1.0;
+    const pitchMult = mode === 'ranger_patrol' ? 1.1 : mode === 'jungle_expedition' ? 0.94 : 1.0;
+    const volMult = mode === 'jungle_expedition' ? 0.72 : mode === 'ranger_patrol' ? 0.92 : 1.0;
     this.playCallByType(cfg.callType, cfg.callPitchHz * pitchMult, volMult);
   }
 
@@ -1001,12 +1346,66 @@ class SoundEngine {
       | 'horn_counter'
       | 'threat_stunned'
       | 'growth'
+      | 'fuel_pickup'
+      | 'repair_pickup'
+      | 'coin_pickup'
+      | 'boost_pad'
+      | 'checkpoint'
+      | 'near_miss'
+      | 'hindrance_cleared'
+      | 'obstacle_spawn'
+      | 'crash'
+      | 'horn_honk'
       | 'victory',
   ): void {
     this.prewarm();
     if (!this.ctx || !this.sfxGain) return;
 
-    if (kind === 'tool_switch') {
+    if (kind === 'fuel_pickup') {
+      this.playSoftTone(440, 'triangle', 0.1, 0.22, this.sfxGain, 0.01, 0.05);
+      window.setTimeout(() => {
+        if (this.sfxGain) this.playSoftTone(659.25, 'triangle', 0.16, 0.22, this.sfxGain, 0.01, 0.08);
+      }, 70);
+    } else if (kind === 'repair_pickup') {
+      this.playSoftTone(523.25, 'sine', 0.11, 0.22, this.sfxGain, 0.01, 0.05);
+      window.setTimeout(() => {
+        if (this.sfxGain) this.playSoftTone(784, 'sine', 0.18, 0.22, this.sfxGain, 0.01, 0.09);
+      }, 75);
+    } else if (kind === 'coin_pickup') {
+      this.playSoftTone(987.77, 'sine', 0.07, 0.2, this.sfxGain, 0.005, 0.03);
+      window.setTimeout(() => {
+        if (this.sfxGain) this.playSoftTone(1318.5, 'sine', 0.12, 0.2, this.sfxGain, 0.005, 0.06);
+      }, 55);
+    } else if (kind === 'boost_pad') {
+      this.playSoftTone(330, 'triangle', 0.14, 0.22, this.sfxGain, 0.01, 0.06);
+      window.setTimeout(() => {
+        if (this.sfxGain) this.playSoftTone(660, 'triangle', 0.2, 0.24, this.sfxGain, 0.01, 0.09);
+      }, 65);
+    } else if (kind === 'checkpoint') {
+      [523.25, 659.25, 783.99].forEach((freq, idx) => {
+        window.setTimeout(() => {
+          if (this.sfxGain) this.playSoftTone(freq, 'triangle', 0.18, 0.22, this.sfxGain, 0.01, 0.08);
+        }, idx * 65);
+      });
+    } else if (kind === 'near_miss') {
+      this.playSoftTone(698.46, 'triangle', 0.08, 0.18, this.sfxGain, 0.005, 0.04);
+    } else if (kind === 'hindrance_cleared') {
+      this.playSoftTone(587.33, 'triangle', 0.08, 0.2, this.sfxGain, 0.006, 0.04);
+      window.setTimeout(() => {
+        if (this.sfxGain) this.playSoftTone(880, 'triangle', 0.14, 0.22, this.sfxGain, 0.006, 0.06);
+      }, 55);
+    } else if (kind === 'obstacle_spawn') {
+      this.playBandLimitedNote(128, 0.18, 0.2, this.sfxGain);
+      window.setTimeout(() => {
+        if (this.sfxGain && !this.muted) this.playSoftTone(493.88, 'triangle', 0.09, 0.12, this.sfxGain, 0.005, 0.05);
+      }, 80);
+    } else if (kind === 'crash') {
+      this.playBandLimitedNote(92, 0.22, 0.36, this.sfxGain);
+      this.playSoftTone(68, 'sine', 0.24, 0.3, this.sfxGain, 0.008, 0.14);
+    } else if (kind === 'horn_honk') {
+      this.playBandLimitedNote(310, 0.18, 0.26, this.sfxGain);
+      this.playBandLimitedNote(392, 0.18, 0.24, this.sfxGain);
+    } else if (kind === 'tool_switch') {
       this.playSoftTone(540, 'triangle', 0.06, 0.14, this.sfxGain, 0.005, 0.03);
     } else if (kind === 'scout_ping') {
       this.playSoftTone(740, 'sine', 0.09, 0.18, this.sfxGain, 0.008, 0.04);

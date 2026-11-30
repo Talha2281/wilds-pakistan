@@ -1,6 +1,28 @@
 export type Language = 'en' | 'ur';
 
-export type GameMode = 'wild_life' | 'ranger_patrol' | 'photo_safari';
+export type GameMode = 'wild_life' | 'ranger_patrol' | 'jungle_expedition';
+
+export type VehicleId =
+  | 'jeep'
+  | 'bike'
+  | 'rally_car'
+  | 'boat'
+  | 'atv'
+  | 'expedition_truck';
+
+export type UpgradeId = 'armor' | 'fuel_tank' | 'camera_lens' | 'repair_kit';
+
+export type TrailHazardKind =
+  | 'fallen_log'
+  | 'fallen_tree'
+  | 'river_log'
+  | 'debris'
+  | 'rock'
+  | 'mud_patch'
+  | 'river_crossing'
+  | 'rockslide'
+  | 'narrow_bridge'
+  | 'sharp_turn';
 
 export type RangerToolId = 'binoculars' | 'camera' | 'dart';
 
@@ -172,6 +194,11 @@ export interface NpcActor {
   hopPhase: number;
   health: number;
   photographed: boolean;
+  isGolden?: boolean;
+  isOffPathDetour?: boolean;
+  isBlockingPath?: boolean;
+  homeX?: number;
+  homeZ?: number;
 }
 
 export interface WorldItem {
@@ -195,6 +222,118 @@ export interface DartProjectile {
   vy: number;
   vz: number;
   life: number;
+}
+
+export interface TrailSample {
+  z: number;
+  centerX: number;
+  halfWidth: number;
+  elevation: number;
+  tangentAngle: number;
+  curvature: number;
+  isBridge: boolean;
+  isWater: boolean;
+  isMud: boolean;
+}
+
+export interface ExpeditionHazard {
+  id: string;
+  kind: TrailHazardKind;
+  label: string;
+  labelUr: string;
+  x: number;
+  y: number;
+  z: number;
+  width: number;
+  length: number;
+  heading: number;
+  damage: number;
+  hitCooldown?: number;
+  isDynamic?: boolean;
+  driftSpeed?: number;
+  driftCenter?: number;
+  dropOffsetY?: number;
+  spawnedAtSec?: number;
+}
+
+export interface ExpeditionPickup {
+  id: string;
+  kind: 'fuel_can' | 'repair_kit' | 'coin_pile';
+  x: number;
+  y: number;
+  z: number;
+  collected: boolean;
+  amount: number;
+}
+
+export interface ExpeditionRamp {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  width: number;
+  length: number;
+  heading: number;
+  triggeredCooldown?: number;
+}
+
+export interface ExpeditionBoostPad {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  width: number;
+  length: number;
+  heading: number;
+  triggeredCooldown?: number;
+}
+
+export interface ExpeditionCheckpoint {
+  id: string;
+  index: number;
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  passed: boolean;
+}
+
+export interface PoacherTruckState {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  laneOffset: number;
+  speed: number;
+  direction: 1 | -1;
+  hitCooldown: number;
+}
+
+export interface ExpeditionTrailData {
+  biomeId: BiomeId;
+  seed: number;
+  trailLength: number;
+  controlPoints: Array<{ z: number; x: number; elev: number }>;
+  hazards: ExpeditionHazard[];
+  pickups: ExpeditionPickup[];
+  ramps: ExpeditionRamp[];
+  boostPads: ExpeditionBoostPad[];
+  checkpoints: ExpeditionCheckpoint[];
+  poacherTrucks: PoacherTruckState[];
+  stormBands: Array<{ startZ: number; endZ: number }>;
+  nightBands: Array<{ startZ: number; endZ: number }>;
+  bridgeSegments: Array<{
+    startZ: number;
+    endZ: number;
+    centerX: number;
+    halfWidth: number;
+    deckY: number;
+    style?: 'river_bridge' | 'narrow_bridge';
+  }>;
+  riverSegments: Array<{ startZ: number; endZ: number }>;
+  mudSegments: Array<{ startZ: number; endZ: number; centerX: number; radius: number }>;
 }
 
 export interface SimEvent {
@@ -225,6 +364,22 @@ export interface SimEvent {
     | 'swim_exit'
     | 'animal_call'
     | 'nearby_animal_call'
+    | 'fuel_pickup'
+    | 'repair_pickup'
+    | 'coin_pickup'
+    | 'hazard_hit'
+    | 'vehicle_crash'
+    | 'vehicle_flip'
+    | 'vehicle_jump'
+    | 'hindrance_cleared'
+    | 'dynamic_obstacle_spawned'
+    | 'ramp_jump'
+    | 'boost_pad'
+    | 'checkpoint'
+    | 'near_miss'
+    | 'horn_honk'
+    | 'poacher_truck_hit'
+    | 'event_alert'
     | 'victory'
     | 'game_over';
   label?: string;
@@ -234,6 +389,7 @@ export interface SimEvent {
   qualityGrade?: 'S' | 'A' | 'B';
   photoScore?: number;
   actionTag?: string;
+  isGolden?: boolean;
 }
 
 export interface BinocularsTargetState {
@@ -262,6 +418,8 @@ export interface PhotoTargetState {
   posedByCall?: boolean;
   isSpeciesOfDay?: boolean;
   isEvidence?: boolean;
+  isGolden?: boolean;
+  speedBonus?: boolean;
 }
 
 export interface SavedPhotoEntry {
@@ -278,6 +436,7 @@ export interface SavedPhotoEntry {
   qualityGrade?: 'S' | 'A' | 'B';
   photoScore?: number;
   actionTag?: string;
+  isGolden?: boolean;
 }
 
 export interface BiomeConservationState {
@@ -397,6 +556,42 @@ export interface SimSnapshot {
   guideDistance: number;
   statusMessage: string;
   failReason: string;
+  // Jungle Expedition vehicle & trail telemetry
+  vehicleId: VehicleId;
+  fuel: number;
+  maxFuel: number;
+  vehicleHealth: number;
+  maxVehicleHealth: number;
+  distanceMeters: number;
+  trailLengthMeters: number;
+  expeditionGoalTitle: string;
+  expeditionGoalProgress: string;
+  expeditionGoalDone: boolean;
+  nextHazardKind: TrailHazardKind | null;
+  nextHazardLabel: string | null;
+  nextHazardDistance: number | null;
+  activeEventLabel: string | null;
+  isNightSection: boolean;
+  isStormSection: boolean;
+  inMud: boolean;
+  onBridge: boolean;
+  headlightsOn: boolean;
+  starsEarned: number;
+  coinsEarned: number;
+  goldenPhotosCount: number;
+  speedKmh: number;
+  xCount: number;
+  xCountTimer: number;
+  xCountBest: number;
+  crashActive: boolean;
+  vehicleFlipped: boolean;
+  ragdollActive: boolean;
+  vehicleJumpCooldown: number;
+  boostActive: boolean;
+  checkpointsPassed: number;
+  checkpointsTotal: number;
+  difficultyFactor: number;
+  difficultyTier: 'Easy' | 'Medium' | 'Hard' | 'Expert';
 }
 
 export interface PlayerRecord {
@@ -417,4 +612,7 @@ export interface PlayerRecord {
   weekKey?: string;
   conservationScore?: number;
   growthStage?: GrowthStage;
+  distanceMeters?: number;
+  vehicleId?: VehicleId;
+  stars?: number;
 }

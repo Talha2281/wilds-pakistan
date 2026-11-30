@@ -139,7 +139,7 @@ export function getConservationEnding(score: number): {
     title: 'Fragile Ecosystem Ending',
     titleUr: 'نازک ماحولیاتی انجام',
     narrative:
-      'Poaching pressure and Shikari gunfire strained local herds. Deploy Ranger Patrols and Photo Safaris to rebuild this biome.',
+      'Poaching pressure and Shikari gunfire strained local herds. Deploy Ranger Patrols and Jungle Expeditions to rebuild this biome.',
     narrativeUr:
       'شکاریوں کے دباؤ سے جنگلی حیات متاثر ہوئی ہے۔ اس علاقے کو بچانے کے لیے رینجر گشت شروع کریں۔',
   };

@@ -13,6 +13,7 @@ import {
   FeedbackCategory,
   SubmitFeedbackResult,
   buildFeedbackEntry,
+  recordFeedbackSubmitted,
   submitPlayerFeedback,
 } from '../data/feedback';
 import { MODE_LABELS } from '../data/records';
@@ -88,6 +89,7 @@ export function FeedbackModal({
         comment: comment || `Rated ${rating}/5 in ${MODE_LABELS[mode]}`,
       });
       const res = await submitPlayerFeedback(entry);
+      recordFeedbackSubmitted(account?.email || playerName);
       setSubmitted(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save feedback.');

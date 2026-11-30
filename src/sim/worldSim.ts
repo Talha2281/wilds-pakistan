@@ -1,14 +1,22 @@
-import { ANIMALS, FIELD_GUIDE_SPECIES, SPECIES_RARITY_META } from '../data/animals';
+import {
+  ANIMALS,
+  FIELD_GUIDE_SPECIES,
+  GOLDEN_VARIANT_MULTIPLIER,
+  SPECIES_RARITY_META,
+} from '../data/animals';
 import { BIOMES } from '../data/biomes';
 import { loadConservationMap, updateBiomeConservation } from '../data/conservation';
 import { getDailyExpedition } from '../data/dailyExpedition';
 import { getGrowthStageFromRunXp } from '../data/progression';
+import { computeEffectiveVehicleStats } from '../data/vehicles';
 import {
   AnimalId,
   BinocularsTargetState,
   BiomeId,
   CoopPeerState,
   DartProjectile,
+  ExpeditionHazard,
+  ExpeditionTrailData,
   GaitState,
   GameMode,
   GrowthStage,
@@ -20,8 +28,18 @@ import {
   SimEvent,
   SimSnapshot,
   SpeciesRarity,
+  TrailHazardKind,
+  UpgradeId,
+  VehicleId,
   WeatherId,
 } from '../types/game';
+import {
+  ExpeditionGoalSpec,
+  ProgressiveDifficultyCurve,
+  computeProgressiveDifficulty,
+  getExpeditionGoalMeta,
+  sampleTrailAtZ,
+} from './expeditionTrail';
 import {
   PLAYABLE_RADIUS,
   WATER_LEVEL,
@@ -30,6 +48,7 @@ import {
   getGroundSlope,
   getRiverCenterX,
   getTerrainHeight,
+  getWorldBridgeDeckHeightAt,
   isWaterAt,
 } from './terrainMath';
 
@@ -38,6 +57,8 @@ export interface SimInput {
   moveZ: number;
   cameraYaw: number;
   sprint: boolean;
+  brake?: boolean;
+  jumpPressed?: boolean;
   actionPressed: boolean;
   secondaryPressed?: boolean;
   callPressed: boolean;
@@ -47,6 +68,8 @@ export interface SimOptions {
   mode: GameMode;
   animalId: AnimalId;
   biomeId: BiomeId;
+  vehicleId?: VehicleId;
+  upgradeLevels?: Partial<Record<UpgradeId, number>>;
   season?: SeasonId;
   weather?: WeatherId;
   seed?: number;
@@ -199,20 +222,75 @@ export class GameSimulation {
   public guideWorldAngle = 0;
   public guideDistance = 0;
 
+  // Jungle Expedition vehicle & trail telemetry
+  public vehicleId: VehicleId = 'jeep';
+  public upgradeLevels: Partial<Record<UpgradeId, number>> = {};
+  public fuel = 115;
+  public maxFuel = 115;
+  public vehicleHealth = 115;
+  public maxVehicleHealth = 115;
+  public distanceMeters = 0;
+  public trailLengthMeters = 1950;
+  public expeditionGoalMeta: ExpeditionGoalSpec;
+  public nextHazardKind: TrailHazardKind | null = null;
+  public nextHazardLabel: string | null = null;
+  public nextHazardDistance: number | null = null;
+  public activeEventLabel: string | null = null;
+  public isNightSection = false;
+  public isStormSection = false;
+  public inMud = false;
+  public onBridge = false;
+  public headlightsOn = false;
+  public starsEarned = 0;
+  public coinsEarned = 0;
+  public goldenPhotosCount = 0;
+  public goldenSpeciesFoundInRun: Set<string> = new Set();
+  public xCount = 1;
+  public xCountTimer = 0;
+  public xCountBest = 1;
+  public crashTimer = 0;
+  public crashDirection: 1 | -1 = 1;
+  public crashRecoveryGrace = 0;
+  public vehicleFlipped = false;
+  public vehicleJumpCooldown = 0;
+  public readonly jumpCooldownDuration = 1.35;
+  public boostTimer = 0;
+  public jumpHeightOffset = 0;
+  public checkpointsPassed = 0;
+  public checkpointsTotal = 0;
+  private trackCoinsCollected = 0;
+  private scoreFrac = 0;
+  private nearMissHazardIds: Set<string> = new Set();
+  private wasNight = false;
+  private wasStorm = false;
+  private blockerAlertCooldown = 0;
+  private bridgeOffCooldown = 0;
+  private dynamicSpawnTimer = 2.4;
+  private dynamicObstacleSeq = 0;
+
   constructor(options: SimOptions) {
     this.mode = options.mode;
     this.animalId = options.animalId;
     this.biomeId = options.biomeId;
+    this.vehicleId = options.vehicleId ?? 'jeep';
+    this.upgradeLevels = options.upgradeLevels ?? {};
     const biome = BIOMES[this.biomeId];
     this.season = options.season ?? 'summer';
     this.weather = options.weather ?? biome.defaultWeather;
     this.round = Math.max(1, options.round ?? 1);
-    this.roundDurationSec = Math.min(115, 95 + (this.round - 1) * 5);
+    this.roundDurationSec =
+      this.mode === 'jungle_expedition' ? 300 : Math.min(115, 95 + (this.round - 1) * 5);
     this.score = options.initialScore ?? 0;
     this.xpEarned = options.initialRunXp ?? 0;
     this.isDailyExpedition = Boolean(options.isDailyExpedition);
     this.seed = options.seed ?? generateEntropySeed();
     this.phase = options.startPlaying ? 'playing' : 'intro';
+
+    const vStats = computeEffectiveVehicleStats(this.vehicleId, this.upgradeLevels);
+    this.maxFuel = vStats.maxFuel;
+    this.fuel = vStats.maxFuel;
+    this.maxVehicleHealth = vStats.maxHealth;
+    this.vehicleHealth = vStats.maxHealth;
 
     const consMap = loadConservationMap();
     this.conservationScore = consMap[this.biomeId].conservationScore;
@@ -235,12 +313,17 @@ export class GameSimulation {
       this.round,
       options.previousSpawns ?? [],
     );
+    this.expeditionGoalMeta = getExpeditionGoalMeta(this.biomeId, this.seed);
+    if (this.layout.terrain.expeditionTrail) {
+      this.trailLengthMeters = this.layout.terrain.expeditionTrail.trailLength;
+      this.checkpointsTotal = this.layout.terrain.expeditionTrail.checkpoints.length;
+    }
     this.playerX = this.layout.playerStart.x;
     this.playerZ = this.layout.playerStart.z;
     this.playerHeading = this.layout.playerStart.heading;
     this.lastCameraYaw = this.playerHeading;
     this.speciesOfDayId = getDailyExpedition().speciesOfDayId;
-    if (this.mode === 'photo_safari') {
+    if (this.mode === 'jungle_expedition') {
       this.equippedTool = 'camera';
     }
     this.isSwimming = isWaterAt(this.playerX, this.playerZ, this.layout.terrain);
@@ -254,9 +337,20 @@ export class GameSimulation {
     this.poachersTotal = this.layout.npcs.filter((n) => n.kind === 'poacher').length;
     this.animalsTrappedTotal = this.layout.npcs.filter((n) => n.kind === 'trapped_animal').length;
     this.snaresTotal = this.layout.items.filter((i) => i.kind === 'snare').length;
-    this.photosTarget = Math.min(5, 2 + this.round);
+    this.photosTarget =
+      this.mode === 'jungle_expedition'
+        ? this.expeditionGoalMeta.targetPhotoCount
+        : Math.min(5, 2 + this.round);
 
     this.updateGuideArrow();
+  }
+
+  public getProgressiveDifficulty(): ProgressiveDifficultyCurve {
+    const progressRatio =
+      this.mode === 'jungle_expedition'
+        ? Math.min(1, Math.max(0, this.distanceMeters / Math.max(1, this.trailLengthMeters)))
+        : Math.min(1, Math.max(0, this.elapsedSec / Math.max(1, this.roundDurationSec)));
+    return computeProgressiveDifficulty(this.round, progressRatio);
   }
 
   public setCoopPeers(peers: CoopPeerState[]): void {
@@ -317,16 +411,21 @@ export class GameSimulation {
       };
     }
 
-    if (this.mode === 'photo_safari') {
-      const titles = ['Field Guide Debut', 'Rare Species Survey', 'National Reserve Archive'];
-      const title = titles[(targetRound - 1) % titles.length];
-      const target = Math.min(5, 2 + targetRound);
-      const text = `Catalog ${target} species—seek Rare/Legendary fauna & S-Rank poses for huge scores!`;
+    if (this.mode === 'jungle_expedition') {
+      const distPct = Math.min(100, Math.round((this.distanceMeters / this.trailLengthMeters) * 100));
+      const speciesOk = this.expeditionGoalMeta.targetSpecies
+        ? this.photographedSpecies.has(this.expeditionGoalMeta.targetSpecies)
+        : this.photosTaken >= this.expeditionGoalMeta.targetPhotoCount;
+      const goldenOk = this.expeditionGoalMeta.requireGolden
+        ? this.goldenPhotosCount >= 1 || this.photosTaken >= this.expeditionGoalMeta.targetPhotoCount
+        : true;
+      const goalDone =
+        this.distanceMeters >= this.trailLengthMeters - 10 && speciesOk && goldenOk;
       return {
-        title,
-        text,
-        progress: `${this.photosTaken}/${this.photosTarget} species`,
-        done: targetRound === this.round && this.photosTaken >= this.photosTarget,
+        title: 'Jungle Expedition Goal',
+        text: this.expeditionGoalMeta.title,
+        progress: `${Math.round(this.distanceMeters)}/${this.trailLengthMeters}m (${distPct}%) · ${this.photosTaken} Species`,
+        done: goalDone,
       };
     }
 
@@ -476,7 +575,9 @@ export class GameSimulation {
 
   private getInitialStatusHint(): string {
     if (this.mode === 'ranger_patrol') return 'Dart or tackle poachers, rescue caged wildlife, and clear snares.';
-    if (this.mode === 'photo_safari') return 'Frame wildlife steadily in your viewfinder to fill the Field Guide.';
+    if (this.mode === 'jungle_expedition') {
+      return `${this.expeditionGoalMeta.title} — Drive WASD, Jump J, Brake Space, Zoom F, Horn E!`;
+    }
     const cfg = ANIMALS[this.animalId];
     return `Use ${cfg.primaryAbility.name} (${cfg.primaryAbility.keyHint}) & ${cfg.secondaryAbility.name} (${cfg.secondaryAbility.keyHint}) to survive!`;
   }
@@ -527,14 +628,36 @@ export class GameSimulation {
   }
 
   public toggleTelephotoZoom(): boolean {
-    if (this.mode !== 'photo_safari') return false;
+    if (this.mode !== 'jungle_expedition') return false;
     this.telephotoZoomed = !this.telephotoZoomed;
     this.pushStatus(
-      this.telephotoZoomed ? '2.2× Telephoto Lens Active' : 'Wide Safari Lens',
+      this.telephotoZoomed ? '2.2× Telephoto Lens Active' : 'Chase Expedition Camera',
       1.6,
     );
     this.pendingEvents.push({ type: 'tool_switched', label: 'telephoto' });
     return this.telephotoZoomed;
+  }
+
+  public triggerVehicleJump(): boolean {
+    if (
+      this.mode !== 'jungle_expedition' ||
+      this.phase !== 'playing' ||
+      this.isAirborne ||
+      this.crashTimer > 0 ||
+      this.vehicleJumpCooldown > 0
+    ) {
+      return false;
+    }
+    this.playerVy = 10.6;
+    this.jumpHeightOffset = Math.max(this.jumpHeightOffset, 0.25);
+    this.isAirborne = true;
+    this.vehicleJumpCooldown = this.jumpCooldownDuration;
+    if (this.fuel > 1.2) {
+      this.fuel = Math.max(0.5, this.fuel - 1.0);
+    }
+    this.pushStatus('Vehicle Hop! Clear logs & boulders', 1.5);
+    this.pendingEvents.push({ type: 'vehicle_jump', label: 'Vehicle Jump' });
+    return true;
   }
 
   public scoutCurrentBinocularsTarget(): boolean {
@@ -564,7 +687,7 @@ export class GameSimulation {
 
   public snapPhotoManual(): boolean {
     const allowed =
-      this.mode === 'photo_safari' ||
+      this.mode === 'jungle_expedition' ||
       (this.mode === 'ranger_patrol' && this.equippedTool === 'camera');
     if (!allowed || this.shutterCooldown > 0) return false;
     this.shutterCooldown = 0.45;
@@ -579,7 +702,7 @@ export class GameSimulation {
     this.score += 20;
     this.photoScoreTotal += 20;
     this.pushStatus(
-      `Captured ${BIOMES[this.biomeId].name} habitat shot! Aim at wildlife for Rarity × S-Rank pts.`,
+      `Captured ${BIOMES[this.biomeId].name} trail shot! Aim at wildlife for Rarity × S-Rank pts.`,
       2.2,
     );
     this.pendingEvents.push({
@@ -635,7 +758,7 @@ export class GameSimulation {
       if (this.equippedTool === 'camera') return this.snapPhotoManual();
       return this.fireDart();
     }
-    if (this.mode === 'photo_safari') {
+    if (this.mode === 'jungle_expedition') {
       return this.snapPhotoManual();
     }
     if (this.primaryCooldown > 0) return false;
@@ -853,7 +976,7 @@ export class GameSimulation {
       return true;
     }
 
-    if (this.mode === 'photo_safari') {
+    if (this.mode === 'jungle_expedition') {
       this.secondaryCooldown = 0.25;
       return this.toggleTelephotoZoom();
     }
@@ -923,41 +1046,90 @@ export class GameSimulation {
       if (this.statusTimer <= 0) this.statusMessage = '';
     }
 
-    if (input.callPressed) {
-      this.pendingEvents.push({ type: 'animal_call', label: ANIMALS[this.animalId].name });
-      // In Photo Safari, calling wildlife gets nearby herds & predators to pause & pose toward your camera!
-      if (this.mode === 'photo_safari') {
-        let attracted = 0;
-        for (const npc of this.layout.npcs) {
-          if (npc.kind !== 'prey' && npc.kind !== 'predator') continue;
-          const d = Math.hypot(npc.x - this.playerX, npc.z - this.playerZ);
-          if (d < 38 && d > 3.0) {
-            npc.aiState = 'alert_freeze';
-            npc.stateTimer = 2.6;
-            npc.vx = 0;
-            npc.vz = 0;
-            npc.gait = 'freeze';
-            npc.heading = Math.atan2(this.playerX - npc.x, this.playerZ - npc.z);
-            attracted += 1;
-          }
-        }
-        if (attracted > 0) {
-          this.pushStatus(
-            `${attracted} nearby animal(s) paused in Portrait Pose (+70 pts bonus)!`,
-            2.2,
-          );
+    if (this.blockerAlertCooldown > 0) {
+      this.blockerAlertCooldown = Math.max(0, this.blockerAlertCooldown - dt);
+    }
+    if (this.bridgeOffCooldown > 0) {
+      this.bridgeOffCooldown = Math.max(0, this.bridgeOffCooldown - dt);
+    }
+    if (this.crashTimer > 0) {
+      this.crashTimer = Math.max(0, this.crashTimer - dt);
+      if (this.crashTimer === 0) {
+        this.vehicleFlipped = false;
+      }
+    }
+    if (this.vehicleJumpCooldown > 0) {
+      this.vehicleJumpCooldown = Math.max(0, this.vehicleJumpCooldown - dt);
+    }
+    if (this.crashRecoveryGrace > 0) {
+      this.crashRecoveryGrace = Math.max(0, this.crashRecoveryGrace - dt);
+    }
+    if (this.boostTimer > 0) {
+      this.boostTimer = Math.max(0, this.boostTimer - dt);
+    }
+    if (this.xCountTimer > 0) {
+      this.xCountTimer = Math.max(0, this.xCountTimer - dt);
+      if (this.xCountTimer === 0 && this.xCount > 1) {
+        this.xCount = Math.max(1, this.xCount - 1);
+        if (this.xCount > 1) {
+          this.xCountTimer = 4.2;
         }
       }
     }
 
-    if (input.actionPressed) {
+    if (input.callPressed) {
+      if (this.mode === 'jungle_expedition') {
+        this.pendingEvents.push({ type: 'horn_honk', label: 'Vehicle Horn' });
+        let attracted = 0;
+        let clearedBlockers = 0;
+        for (const npc of this.layout.npcs) {
+          if (npc.kind !== 'prey' && npc.kind !== 'predator') continue;
+          const d = Math.hypot(npc.x - this.playerX, npc.z - this.playerZ);
+          if (d < 42 && d > 2.5) {
+            if (npc.isBlockingPath) {
+              npc.isBlockingPath = false;
+              npc.aiState = 'flee';
+              npc.stateTimer = 4.0;
+              npc.heading = Math.atan2(npc.x - this.playerX >= 0 ? 1 : -1, 0.35);
+              clearedBlockers += 1;
+              this.score += 90;
+            } else {
+              npc.aiState = 'alert_freeze';
+              npc.stateTimer = 2.8;
+              npc.vx = 0;
+              npc.vz = 0;
+              npc.gait = 'freeze';
+              npc.heading = Math.atan2(this.playerX - npc.x, this.playerZ - npc.z);
+              attracted += 1;
+            }
+          }
+        }
+        if (clearedBlockers > 0) {
+          this.pushStatus('Horn cleared the territorial animal off the trail! +90 pts', 2.4);
+        } else if (attracted > 0) {
+          this.pushStatus(`${attracted} nearby animal(s) posed for your lens!`, 2.2);
+        }
+      } else {
+        this.pendingEvents.push({ type: 'animal_call', label: ANIMALS[this.animalId].name });
+      }
+    }
+
+    if (input.actionPressed && this.mode !== 'jungle_expedition') {
       this.triggerPrimaryAbility();
     }
     if (input.secondaryPressed) {
       this.triggerSecondaryAbility();
     }
+    if (input.jumpPressed && this.mode === 'jungle_expedition') {
+      this.triggerVehicleJump();
+    }
 
-    this.updatePlayerMovement(dt, input);
+    if (this.mode === 'jungle_expedition') {
+      this.updateVehicleMovement(dt, input);
+      this.updateExpeditionTrailMechanics(dt);
+    } else {
+      this.updatePlayerMovement(dt, input);
+    }
     this.updateDarts(dt);
     this.updateShikariShots(dt);
     this.updateNpcs(dt);
@@ -968,6 +1140,698 @@ export class GameSimulation {
     this.updatePhotoSafariViewfinder(dt, input);
     this.updateGuideArrow();
     this.checkVictoryOrDefeat();
+  }
+
+  private bumpXCount(addCombo: number, basePts: number, statusPrefix?: string): number {
+    if (addCombo > 0) {
+      this.xCount = Math.min(8, this.xCount + addCombo);
+      this.xCountBest = Math.max(this.xCountBest, this.xCount);
+    }
+    this.xCountTimer = 6.8;
+    const pts = Math.round(basePts * this.xCount);
+    if (pts > 0) {
+      this.score += pts;
+    }
+    if (statusPrefix) {
+      const multTag = this.xCount > 1 ? ` · ${this.xCount}×` : '';
+      const ptsTag = pts > 0 ? ` (+${pts} pts)` : '';
+      this.pushStatus(`${statusPrefix}${multTag}${ptsTag}`, 2.1);
+    }
+    return pts;
+  }
+
+  private triggerVehicleCrash(
+    damage: number,
+    reason: string,
+    obstacleX: number,
+    flipped = false,
+  ): void {
+    this.vehicleFlipped = flipped;
+    this.crashTimer = flipped ? 1.55 : 1.05;
+    this.crashRecoveryGrace = flipped ? 2.35 : 1.9;
+    this.crashDirection = this.playerX >= obstacleX ? 1 : -1;
+    this.playerVy = flipped ? 6.4 : 4.2;
+    this.jumpHeightOffset = Math.max(this.jumpHeightOffset, flipped ? 0.35 : 0.15);
+    this.playerSpeed = flipped
+      ? -Math.max(4.4, Math.min(7.2, Math.abs(this.playerSpeed) * 0.45))
+      : -Math.max(2.6, Math.min(4.8, Math.abs(this.playerSpeed) * 0.38));
+    this.boostTimer = 0;
+    this.xCount = 1;
+    this.xCountTimer = 0;
+    this.damageVehicle(damage, flipped ? `FLIP! ${reason}` : `CRASH! ${reason}`);
+    this.pendingEvents.push({ type: 'vehicle_crash', label: reason });
+    if (flipped) {
+      this.pendingEvents.push({ type: 'vehicle_flip', label: reason });
+    }
+  }
+
+  private updateVehicleMovement(dt: number, input: SimInput): void {
+    const trail = this.layout.terrain.expeditionTrail;
+    const stats = computeEffectiveVehicleStats(this.vehicleId, this.upgradeLevels);
+    const s = trail ? sampleTrailAtZ(this.playerZ, trail) : null;
+
+    this.inMud = Boolean(s?.isMud) && this.jumpHeightOffset < 0.2;
+    this.onBridge = Boolean(s?.isBridge);
+    const overWater = Boolean(s?.isWater) && this.jumpHeightOffset < 0.2;
+
+    const diff = this.getProgressiveDifficulty();
+    if (this.crashTimer > 0) {
+      // Vehicle & rider are tumbling/falling after hitting an obstacle — slide to a stop
+      const drag = Math.exp(-3.4 * dt);
+      this.playerSpeed *= drag;
+      if (Math.abs(this.playerSpeed) < 0.15) this.playerSpeed = 0;
+    } else {
+      // Subtle steering wobble at high speed while shooting photos (gentler early, stronger later)
+      let steerInput = input.moveX;
+      if (this.playerSpeed > stats.maxSpeed * 0.68) {
+        const wobbleAmp = 0.08 + Math.min(0.08, (diff.difficultyFactor - 0.72) * 0.07);
+        const wobble = Math.sin(this.elapsedSec * 7.5) * wobbleAmp;
+        steerInput += wobble;
+      }
+
+      const throttle = input.moveZ;
+      const braking = Boolean(input.brake);
+
+      let envFactor = 1.0;
+      if (overWater) envFactor *= stats.waterFactor;
+      if (this.inMud) envFactor *= stats.mudFactor;
+      if (trail) {
+        const offCenter = Math.abs(this.playerX - s!.centerX);
+        if (offCenter > s!.halfWidth + 2.5 && this.vehicleId !== 'boat') {
+          envFactor *= 0.86; // Rough off-trail detour brush
+        }
+      }
+
+      const boostMult = this.boostTimer > 0 ? 1.32 : 1.0;
+      const topFwd = stats.maxSpeed * envFactor * boostMult * (input.sprint ? 1.12 : 1.0);
+      if (braking) {
+        const decel = stats.brakeDecel * dt;
+        if (Math.abs(this.playerSpeed) <= decel) {
+          this.playerSpeed = 0;
+        } else {
+          this.playerSpeed -= Math.sign(this.playerSpeed) * decel;
+        }
+      } else if (this.boostTimer > 0 && throttle >= -0.05) {
+        this.playerSpeed = Math.min(topFwd, this.playerSpeed + stats.accel * 1.45 * dt);
+      } else if (throttle > 0.05) {
+        const accelBoost = this.fuel > 0 ? 1.0 : 0.2;
+        this.playerSpeed = Math.min(topFwd, this.playerSpeed + stats.accel * throttle * accelBoost * dt);
+      } else if (throttle < -0.05) {
+        this.playerSpeed = Math.max(
+          -stats.reverseSpeed,
+          this.playerSpeed + stats.accel * throttle * 0.9 * dt,
+        );
+      } else {
+        // Natural rolling drag
+        const drag = Math.exp(-(this.inMud ? 3.2 : 1.5) * dt);
+        this.playerSpeed *= drag;
+        if (Math.abs(this.playerSpeed) < 0.08) this.playerSpeed = 0;
+      }
+
+      const speedTurnFactor =
+        Math.abs(this.playerSpeed) > 0.4 ? Math.min(1, Math.abs(this.playerSpeed) / 7.0) : 0.35;
+      const turnDir = this.playerSpeed >= -0.2 ? 1 : -1;
+      const mudSlip = this.inMud ? 0.68 : 1.0;
+      this.playerHeading = normalizeAngle(
+        this.playerHeading + steerInput * stats.turnRate * speedTurnFactor * turnDir * mudSlip * dt,
+      );
+
+      // Keep vehicle heading aligned along the fixed track corridor (never turn sideways off the road)
+      if (s) {
+        const relHeading = normalizeAngle(this.playerHeading - s.tangentAngle);
+        const maxTrackYaw = Math.PI * 0.34;
+        if (Math.abs(relHeading) > maxTrackYaw) {
+          this.playerHeading = normalizeAngle(s.tangentAngle + Math.sign(relHeading) * maxTrackYaw);
+        }
+      }
+    }
+
+    this.playerVx = Math.sin(this.playerHeading) * this.playerSpeed;
+    this.playerVz = Math.cos(this.playerHeading) * this.playerSpeed;
+
+    let nextX = this.playerX + this.playerVx * dt;
+    let nextZ = Math.max(-18, Math.min(this.trailLengthMeters + 25, this.playerZ + this.playerVz * dt));
+
+    const prevDxTrail = s ? this.playerX - s.centerX : 0;
+
+    if (trail) {
+      const ns = sampleTrailAtZ(nextZ, trail);
+      const vehHalfW = stats.collisionWidth * 0.52;
+      // Keep full vehicle body inside the visual road surface & raised guardrails (0.88 * halfWidth)
+      const trackLimit = ns.isBridge
+        ? Math.max(1.15, ns.halfWidth - vehHalfW * 0.7)
+        : Math.max(3.6, ns.halfWidth * 0.86 - vehHalfW * 0.55);
+      const dxTrail = nextX - ns.centerX;
+      if (Math.abs(dxTrail) > trackLimit) {
+        if (Math.abs(prevDxTrail) <= trackLimit + 1.55) {
+          nextX = ns.centerX + Math.sign(dxTrail) * trackLimit;
+          this.playerSpeed *= 0.91;
+          this.playerHeading = lerpAngle(this.playerHeading, ns.tangentAngle, 0.48);
+          if (ns.isBridge && this.bridgeOffCooldown <= 0) {
+            this.bridgeOffCooldown = 1.1;
+            this.damageVehicle(Math.round(10 * stats.damageMitigation), 'Scraped narrow bridge rail!');
+          }
+        } else {
+          const pulled = Math.max(trackLimit, Math.abs(dxTrail) - 16 * dt);
+          nextX = ns.centerX + Math.sign(dxTrail) * pulled;
+        }
+      }
+    }
+
+    this.playerX = nextX;
+    this.playerZ = nextZ;
+    this.distanceMeters = Math.max(this.distanceMeters, Math.max(0, Math.min(this.trailLengthMeters, this.playerZ)));
+
+    // Continuous running-track score scaled by xCount multiplier & level difficulty reward!
+    if (this.playerSpeed > 4.2 && this.crashTimer <= 0) {
+      this.scoreFrac += this.playerSpeed * 0.48 * this.xCount * diff.rewardMultiplier * dt;
+      if (this.scoreFrac >= 1) {
+        const whole = Math.floor(this.scoreFrac);
+        this.scoreFrac -= whole;
+        this.score += whole;
+      }
+    }
+
+    // Jump & crash bounce vertical kinematics
+    if (this.jumpHeightOffset > 0 || this.playerVy > 0) {
+      this.jumpHeightOffset += this.playerVy * dt;
+      this.playerVy -= 25.0 * dt;
+      if (this.jumpHeightOffset <= 0) {
+        this.jumpHeightOffset = 0;
+        this.playerVy = 0;
+      }
+    }
+    this.isAirborne = this.jumpHeightOffset > 0.16;
+
+    const groundY = getTerrainHeight(this.playerX, this.playerZ, this.layout.terrain);
+    this.isSwimming = groundY < WATER_LEVEL - 0.05 && this.jumpHeightOffset < 0.15;
+    const baseSurfaceY = this.isSwimming ? WATER_LEVEL - 0.05 : groundY;
+    const targetY = baseSurfaceY + this.jumpHeightOffset;
+    if (this.jumpHeightOffset > 0) {
+      this.playerY = targetY;
+    } else {
+      this.playerY += (targetY - this.playerY) * Math.min(1, 16 * dt);
+    }
+
+    // Fuel consumption (gentler at Easy start, gradually higher later) + passive mechanic kit repair
+    if (Math.abs(this.playerSpeed) > 0.3) {
+      const drain =
+        (stats.fuelDrainPerSec + Math.abs(this.playerSpeed) * stats.fuelDrainPerMeter) *
+        stats.fuelEfficiency *
+        diff.resourceDrainScale *
+        dt;
+      this.fuel = Math.max(0, this.fuel - drain);
+    } else {
+      this.fuel = Math.max(0, this.fuel - 0.08 * stats.fuelEfficiency * diff.resourceDrainScale * dt);
+    }
+
+    if (stats.passiveRepairPerSec > 0 && this.vehicleHealth > 0 && this.vehicleHealth < this.maxVehicleHealth) {
+      this.vehicleHealth = Math.min(this.maxVehicleHealth, this.vehicleHealth + stats.passiveRepairPerSec * dt);
+    }
+
+    this.playerGait =
+      Math.abs(this.playerSpeed) < 0.4
+        ? 'idle'
+        : this.isAirborne
+          ? 'jump'
+          : this.isSwimming
+            ? 'swim'
+            : Math.abs(this.playerSpeed) > stats.maxSpeed * 0.72
+              ? 'gallop'
+              : 'trot';
+  }
+
+  private damageVehicle(amount: number, reason: string): void {
+    if (this.keepExploring || this.mode !== 'jungle_expedition') return;
+    this.vehicleHealth = Math.max(0, this.vehicleHealth - amount);
+    this.health = Math.round((this.vehicleHealth / this.maxVehicleHealth) * 100);
+    this.damageTaken += amount;
+    this.playerHurtTimer = 0.65;
+    this.pushStatus(`${reason} (-${amount} Hull)`, 2.5);
+    this.pendingEvents.push({ type: 'hazard_hit', label: reason });
+  }
+
+  private updateExpeditionTrailMechanics(dt: number): void {
+    const trail = this.layout.terrain.expeditionTrail;
+    if (!trail) return;
+    const stats = computeEffectiveVehicleStats(this.vehicleId, this.upgradeLevels);
+
+    // 1. Storm & Night dynamic event bands
+    const nowStorm = trail.stormBands.some((b) => this.playerZ >= b.startZ && this.playerZ <= b.endZ);
+    const nowNight = trail.nightBands.some((b) => this.playerZ >= b.startZ && this.playerZ <= b.endZ);
+    this.isStormSection = nowStorm;
+    this.isNightSection = nowNight;
+    this.headlightsOn = nowNight || nowStorm;
+
+    if (nowStorm && !this.wasStorm) {
+      this.pushStatus('Sudden Storm Ahead — Visibility Reduced!', 3.2);
+      this.pendingEvents.push({ type: 'event_alert', label: 'Storm Section' });
+    }
+    if (nowNight && !this.wasNight) {
+      this.pushStatus('Night Section — Headlights Activated!', 3.2);
+      this.pendingEvents.push({ type: 'event_alert', label: 'Night Section' });
+    }
+    this.wasStorm = nowStorm;
+    this.wasNight = nowNight;
+
+    // 1b. Dynamic Obstacle Spawning System (fallen trees, river logs, track debris ahead on the fixed track)
+    this.updateDynamicObstacleSpawner(dt, trail);
+
+    // 2. Upcoming hazard warning, solid static/dynamic obstacle collision (push-out + stop/bounce + flip) & jump clearance
+    let nearestHaz: { kind: TrailHazardKind; label: string; dist: number } | null = null;
+    const vehHalfW = stats.collisionWidth * 0.54;
+    const preImpactSpeed = Math.abs(this.playerSpeed);
+
+    for (const haz of trail.hazards) {
+      if (haz.hitCooldown && haz.hitCooldown > 0) {
+        haz.hitCooldown = Math.max(0, haz.hitCooldown - dt);
+      }
+      const dz = haz.z - this.playerZ;
+      if (dz > -2 && dz < 80) {
+        if (!nearestHaz || dz < nearestHaz.dist) {
+          nearestHaz = { kind: haz.kind, label: haz.label, dist: Math.round(Math.max(0, dz)) };
+        }
+      }
+
+      if (
+        haz.kind === 'fallen_log' ||
+        haz.kind === 'fallen_tree' ||
+        haz.kind === 'river_log' ||
+        haz.kind === 'debris' ||
+        haz.kind === 'rock' ||
+        haz.kind === 'rockslide'
+      ) {
+        let nx = 0;
+        let nz = -1;
+        let penetration = 0;
+        const nearMissWidth = haz.width * 0.48 + vehHalfW;
+        const clearanceHeight =
+          haz.kind === 'fallen_tree' || haz.kind === 'rock' || haz.kind === 'rockslide'
+            ? 0.85
+            : haz.kind === 'debris'
+              ? 0.78
+              : 0.68;
+
+        // Oriented bounding box collision aligned to track hindrance heading
+        const dxWorld = this.playerX - haz.x;
+        const dzWorld = this.playerZ - haz.z;
+        const cosH = Math.cos(haz.heading);
+        const sinH = Math.sin(haz.heading);
+        const lx = dxWorld * cosH - dzWorld * sinH;
+        const lz = dxWorld * sinH + dzWorld * cosH;
+        const halfW = haz.width * 0.48;
+        const halfL = haz.length * 0.44;
+        const cx = Math.max(-halfW, Math.min(halfW, lx));
+        const cz = Math.max(-halfL, Math.min(halfL, lz));
+        const diffX = lx - cx;
+        const diffZ = lz - cz;
+        const dist = Math.hypot(diffX, diffZ);
+
+        if (dist < vehHalfW + 0.32) {
+          let nlx = 0;
+          let nlz = -1;
+          if (dist > 0.001) {
+            nlx = diffX / dist;
+            nlz = diffZ / dist;
+            penetration = vehHalfW + 0.32 - dist;
+          } else {
+            const px = halfW - Math.abs(lx);
+            const pz = halfL - Math.abs(lz);
+            if (px < pz) {
+              nlx = lx >= 0 ? 1 : -1;
+              nlz = 0;
+              penetration = px + vehHalfW + 0.32;
+            } else {
+              nlx = 0;
+              nlz = lz >= 0 ? 1 : -1;
+              penetration = pz + vehHalfW + 0.32;
+            }
+          }
+          nx = nlx * cosH + nlz * sinH;
+          nz = -nlx * sinH + nlz * cosH;
+        }
+
+        if (penetration > 0 && this.jumpHeightOffset < clearanceHeight) {
+          const prePushS = sampleTrailAtZ(this.playerZ, trail);
+          const prePushTrackLimit = prePushS.isBridge
+            ? Math.max(1.15, prePushS.halfWidth - vehHalfW * 0.7)
+            : Math.max(3.6, prePushS.halfWidth * 0.86 - vehHalfW * 0.55);
+          const wasOnTrack = Math.abs(this.playerX - prePushS.centerX) <= prePushTrackLimit + 1.55;
+
+          // Physically separate vehicle from static/dynamic obstacle while keeping it inside fixed track rails
+          this.playerX += nx * (penetration + 0.08);
+          this.playerZ += nz * (penetration + 0.08);
+          if (wasOnTrack) {
+            const postPushS = sampleTrailAtZ(this.playerZ, trail);
+            const dxPost = this.playerX - postPushS.centerX;
+            if (Math.abs(dxPost) > prePushTrackLimit) {
+              this.playerX = postPushS.centerX + Math.sign(dxPost) * prePushTrackLimit;
+            }
+          }
+          this.playerY = getTerrainHeight(this.playerX, this.playerZ, this.layout.terrain) + this.jumpHeightOffset;
+
+          if ((!haz.hitCooldown || haz.hitCooldown <= 0) && this.crashRecoveryGrace <= 0) {
+            haz.hitCooldown = 1.6;
+            this.nearMissHazardIds.add(haz.id);
+            const diff = this.getProgressiveDifficulty();
+            const dmg = Math.max(4, Math.round(haz.damage * stats.damageMitigation * diff.damageScale));
+            const shouldFlip = preImpactSpeed >= 12.0;
+            this.triggerVehicleCrash(dmg, haz.label.replace(' — JUMP!', ''), haz.x, shouldFlip);
+          } else {
+            this.playerSpeed =
+              preImpactSpeed >= 6.0
+                ? -Math.sign(this.playerSpeed || 1) * Math.min(5.2, preImpactSpeed * 0.45)
+                : 0;
+          }
+        } else if (
+          this.jumpHeightOffset >= clearanceHeight &&
+          Math.abs(dz) <= 2.4 &&
+          Math.abs(this.playerX - haz.x) <= halfW + vehHalfW + 0.8 &&
+          this.crashTimer <= 0 &&
+          !this.nearMissHazardIds.has(haz.id)
+        ) {
+          this.nearMissHazardIds.add(haz.id);
+          this.bumpXCount(1, 75, 'HINDRANCE CLEARED!');
+          this.pendingEvents.push({ type: 'hindrance_cleared', label: haz.label });
+        } else if (
+          dz < -1.8 &&
+          dz > -6.0 &&
+          Math.abs(this.playerX - haz.x) < nearMissWidth + 2.4 &&
+          this.playerSpeed > 11.5 &&
+          this.crashTimer <= 0 &&
+          !this.nearMissHazardIds.has(haz.id)
+        ) {
+          this.nearMissHazardIds.add(haz.id);
+          this.bumpXCount(1, 45, 'CLOSE CALL!');
+          this.pendingEvents.push({ type: 'near_miss' });
+        }
+      }
+    }
+
+    // 2b. Static off-trail environment boulders (rockSpots) & tree trunks (treeSpots)
+    if (this.jumpHeightOffset < 1.35) {
+      for (const rock of this.layout.rockSpots) {
+        const obsR = 0.95 * rock.scale + vehHalfW;
+        const dx = this.playerX - rock.x;
+        const dz = this.playerZ - rock.z;
+        if (Math.abs(dx) > obsR || Math.abs(dz) > obsR) continue;
+        const dist = Math.hypot(dx, dz);
+        if (dist < obsR) {
+          const nx = dist > 0.001 ? dx / dist : 0;
+          const nz = dist > 0.001 ? dz / dist : -1;
+          const overlap = obsR - dist;
+          this.playerX += nx * (overlap + 0.08);
+          this.playerZ += nz * (overlap + 0.08);
+          this.playerY = getTerrainHeight(this.playerX, this.playerZ, this.layout.terrain) + this.jumpHeightOffset;
+
+          const impactSpd = Math.abs(this.playerSpeed);
+          if (impactSpd >= 5.5 && this.crashRecoveryGrace <= 0) {
+            const shouldFlip = impactSpd >= 12.0;
+            const dmg = Math.max(5, Math.round(14 * stats.damageMitigation));
+            this.triggerVehicleCrash(dmg, 'Trailside Boulder', rock.x, shouldFlip);
+          } else {
+            this.playerSpeed =
+              impactSpd >= 4.5
+                ? -Math.sign(this.playerSpeed || 1) * Math.min(4.2, impactSpd * 0.42)
+                : 0;
+          }
+          break;
+        }
+      }
+
+      for (const tree of this.layout.treeSpots) {
+        const trunkR = 0.62 * tree.scale + vehHalfW;
+        const dx = this.playerX - tree.x;
+        const dz = this.playerZ - tree.z;
+        if (Math.abs(dx) > trunkR || Math.abs(dz) > trunkR) continue;
+        const dist = Math.hypot(dx, dz);
+        if (dist < trunkR) {
+          const nx = dist > 0.001 ? dx / dist : 0;
+          const nz = dist > 0.001 ? dz / dist : -1;
+          const overlap = trunkR - dist;
+          this.playerX += nx * (overlap + 0.08);
+          this.playerZ += nz * (overlap + 0.08);
+          this.playerY = getTerrainHeight(this.playerX, this.playerZ, this.layout.terrain) + this.jumpHeightOffset;
+
+          const impactSpd = Math.abs(this.playerSpeed);
+          if (impactSpd >= 6.0 && this.crashRecoveryGrace <= 0) {
+            const shouldFlip = impactSpd >= 13.0;
+            const dmg = Math.max(4, Math.round(11 * stats.damageMitigation));
+            this.triggerVehicleCrash(dmg, 'Tree Trunk Impact', tree.x, shouldFlip);
+          } else {
+            this.playerSpeed =
+              impactSpd >= 4.5
+                ? -Math.sign(this.playerSpeed || 1) * Math.min(4.0, impactSpd * 0.4)
+                : 0;
+          }
+          break;
+        }
+      }
+    }
+
+    this.nextHazardKind = nearestHaz?.kind ?? null;
+    this.nextHazardLabel = nearestHaz?.label ?? null;
+    this.nextHazardDistance = nearestHaz?.dist ?? null;
+
+    // 3. Jump Ramps, Turbo Boost Pads & Checkpoint Gates
+    for (const ramp of trail.ramps) {
+      if (ramp.triggeredCooldown && ramp.triggeredCooldown > 0) {
+        ramp.triggeredCooldown = Math.max(0, ramp.triggeredCooldown - dt);
+        continue;
+      }
+      if (
+        Math.abs(this.playerX - ramp.x) < ramp.width * 0.56 &&
+        Math.abs(this.playerZ - ramp.z) < ramp.length * 0.52 &&
+        this.playerSpeed > 7.5 &&
+        this.crashTimer <= 0
+      ) {
+        ramp.triggeredCooldown = 2.0;
+        this.playerVy = Math.max(9.2, 7.0 + this.playerSpeed * 0.16);
+        this.jumpHeightOffset = Math.max(this.jumpHeightOffset, 0.25);
+        this.isAirborne = true;
+        this.bumpXCount(1, 80, 'AIRTIME JUMP!');
+        this.pendingEvents.push({ type: 'ramp_jump' });
+      }
+    }
+
+    for (const pad of trail.boostPads) {
+      if (pad.triggeredCooldown && pad.triggeredCooldown > 0) {
+        pad.triggeredCooldown = Math.max(0, pad.triggeredCooldown - dt);
+        continue;
+      }
+      if (
+        Math.abs(this.playerX - pad.x) < pad.width * 0.58 &&
+        Math.abs(this.playerZ - pad.z) < pad.length * 0.52 &&
+        this.crashTimer <= 0
+      ) {
+        pad.triggeredCooldown = 2.0;
+        this.boostTimer = 2.8;
+        this.playerSpeed = Math.max(this.playerSpeed, stats.maxSpeed * 1.24);
+        this.bumpXCount(1, 55, 'TURBO BOOST!');
+        this.pendingEvents.push({ type: 'boost_pad' });
+      }
+    }
+
+    for (const cp of trail.checkpoints) {
+      if (!cp.passed && this.playerZ >= cp.z) {
+        cp.passed = true;
+        this.checkpointsPassed += 1;
+        this.trackCoinsCollected += 15;
+        this.fuel = Math.min(this.maxFuel, this.fuel + 10);
+        this.bumpXCount(1, 120, `${cp.label} +15 Coins`);
+        this.pendingEvents.push({ type: 'checkpoint', label: cp.label });
+      }
+    }
+
+    // 4. Pickups (Fuel cans, Repair kits & Gold Coin piles)
+    for (const p of trail.pickups) {
+      if (p.collected) continue;
+      const dist = Math.hypot(p.x - this.playerX, p.z - this.playerZ);
+      if (dist < 3.6) {
+        p.collected = true;
+        if (p.kind === 'coin_pile') {
+          this.trackCoinsCollected += p.amount;
+          this.bumpXCount(0, 35, `+${p.amount} Coins`);
+          this.pendingEvents.push({ type: 'coin_pickup' });
+        } else {
+          const gained = Math.round(p.amount * stats.pickupBonusFactor);
+          if (p.kind === 'fuel_can') {
+            this.fuel = Math.min(this.maxFuel, this.fuel + gained);
+            this.bumpXCount(0, 55, `Refueled +${gained} Fuel`);
+            this.pendingEvents.push({ type: 'fuel_pickup' });
+          } else {
+            this.vehicleHealth = Math.min(this.maxVehicleHealth, this.vehicleHealth + gained);
+            this.health = Math.round((this.vehicleHealth / this.maxVehicleHealth) * 100);
+            this.bumpXCount(0, 65, `Repaired +${gained} Hull`);
+            this.pendingEvents.push({ type: 'repair_pickup' });
+          }
+        }
+      }
+    }
+
+    // 5. Poacher Trucks patrolling trail segments
+    let eventBanner: string | null = null;
+    if (nowStorm) eventBanner = 'Storm Warning: Low Visibility';
+    else if (nowNight) eventBanner = 'Night Drive: Headlights ON';
+
+    const diffTrail = this.getProgressiveDifficulty();
+    for (const truck of trail.poacherTrucks) {
+      if (truck.hitCooldown > 0) truck.hitCooldown = Math.max(0, truck.hitCooldown - dt);
+      truck.z += truck.direction * truck.speed * diffTrail.speedScale * dt;
+      if (truck.z < 60) truck.direction = 1;
+      if (truck.z > trail.trailLength - 60) truck.direction = -1;
+      const ts = sampleTrailAtZ(truck.z, trail);
+      truck.x = ts.centerX + truck.laneOffset;
+      truck.y = ts.elevation;
+      truck.heading = truck.direction > 0 ? ts.tangentAngle : normalizeAngle(ts.tangentAngle + Math.PI);
+
+      const dTruck = Math.hypot(truck.x - this.playerX, truck.z - this.playerZ);
+      if (dTruck < 55) {
+        eventBanner = `Poacher Truck Ahead (${Math.round(dTruck)}m) — Dodge!`;
+      }
+      if (dTruck < 3.6 && truck.hitCooldown <= 0 && this.crashRecoveryGrace <= 0) {
+        truck.hitCooldown = 1.8;
+        const dmg = Math.max(8, Math.round(22 * stats.damageMitigation * diffTrail.damageScale));
+        const shouldFlip = Math.abs(this.playerSpeed) >= 12.0;
+        this.triggerVehicleCrash(dmg, 'Poacher Truck Collision', truck.x, shouldFlip);
+        this.pendingEvents.push({ type: 'poacher_truck_hit' });
+      }
+    }
+
+    // 6. Angry blocking animals on trail
+    for (const npc of this.layout.npcs) {
+      if (!npc.isBlockingPath) continue;
+      const d = Math.hypot(npc.x - this.playerX, npc.z - this.playerZ);
+      if (d < 45) {
+        eventBanner = `${npc.name} Blocking Trail — Honk (E) or Steer Wide!`;
+      }
+      if (d < 3.4 && this.blockerAlertCooldown <= 0 && Math.abs(this.playerSpeed) > 2.5) {
+        this.blockerAlertCooldown = 1.4;
+        const dmg = Math.max(5, Math.round(14 * stats.damageMitigation));
+        this.playerSpeed *= 0.45;
+        this.damageVehicle(dmg, `${npc.name} rammed your vehicle! Press E to Honk`);
+      }
+    }
+
+    this.activeEventLabel = eventBanner;
+    this.health = Math.max(0, Math.round((this.vehicleHealth / this.maxVehicleHealth) * 100));
+  }
+
+  private updateDynamicObstacleSpawner(dt: number, trail: ExpeditionTrailData): void {
+    const diff = this.getProgressiveDifficulty();
+    // Animate active dynamic obstacles (drop-in fall, river log drift) & prune passed ones
+    for (let i = trail.hazards.length - 1; i >= 0; i--) {
+      const haz = trail.hazards[i];
+      if (!haz.isDynamic) continue;
+      if (haz.dropOffsetY && haz.dropOffsetY > 0) {
+        haz.dropOffsetY = Math.max(0, haz.dropOffsetY - 8.8 * dt);
+      }
+      if (haz.kind === 'river_log' && haz.driftSpeed && haz.driftCenter !== undefined) {
+        const age = Math.max(0, this.elapsedSec - (haz.spawnedAtSec ?? 0));
+        haz.x = haz.driftCenter + Math.sin(age * haz.driftSpeed * diff.speedScale) * 2.4;
+      }
+      if (haz.z < this.playerZ - 48) {
+        trail.hazards.splice(i, 1);
+      }
+    }
+
+    if (
+      this.playerZ < 40 ||
+      this.playerZ > trail.trailLength - 95 ||
+      this.crashTimer > 0 ||
+      Math.abs(this.playerSpeed) < 3.0
+    ) {
+      return;
+    }
+
+    this.dynamicSpawnTimer -= dt;
+    if (this.dynamicSpawnTimer > 0) return;
+
+    this.dynamicSpawnTimer = diff.spawnIntervalSec;
+
+    const maxConcurrentDyn = this.round === 1 && this.distanceMeters < this.trailLengthMeters * 0.35 ? 4 : 8;
+    const activeDynCount = trail.hazards.filter((h) => h.isDynamic).length;
+    if (activeDynCount >= maxConcurrentDyn) return;
+
+    this.spawnDynamicTrackObstacle();
+  }
+
+  public spawnDynamicTrackObstacle(
+    kindOverride?: 'fallen_tree' | 'river_log' | 'debris',
+    zAhead = 58,
+  ): ExpeditionHazard | null {
+    const trail = this.layout.terrain.expeditionTrail;
+    if (!trail) return null;
+    let spawnZ = Math.min(trail.trailLength - 35, Math.max(60, this.playerZ + zAhead));
+    const bridgeAtSpawn = trail.bridgeSegments.find((b) => spawnZ >= b.startZ - 4 && spawnZ <= b.endZ + 4);
+    if (bridgeAtSpawn && !kindOverride) {
+      spawnZ = Math.min(trail.trailLength - 35, bridgeAtSpawn.endZ + 10);
+    }
+    // Avoid overlapping bridges or existing hazards within 11m
+    if (
+      !kindOverride &&
+      trail.hazards.some((h) => Math.abs(h.z - spawnZ) < 11 && (h.kind === 'narrow_bridge' || h.isDynamic))
+    ) {
+      return null;
+    }
+
+    const ss = sampleTrailAtZ(spawnZ, trail);
+    if (ss.isBridge && !kindOverride) return null;
+
+    const seq = ++this.dynamicObstacleSeq;
+    const chosenKind: 'fallen_tree' | 'river_log' | 'debris' =
+      kindOverride ??
+      (ss.isWater || (this.biomeId === 'indus_river' && seq % 2 === 0)
+        ? 'river_log'
+        : seq % 2 === 0 || this.biomeId === 'ziarat_juniper' || this.biomeId === 'northern_mountains'
+          ? 'fallen_tree'
+          : 'debris');
+
+    const laneBias =
+      chosenKind === 'fallen_tree'
+        ? 0
+        : chosenKind === 'river_log'
+          ? 0
+          : (seq % 3 - 1) * 1.4;
+
+    const width =
+      chosenKind === 'fallen_tree' ? 9.8 : chosenKind === 'river_log' ? 6.8 : 6.4;
+    const length = chosenKind === 'debris' ? 2.1 : 1.7;
+    const label =
+      chosenKind === 'fallen_tree'
+        ? 'Fallen Tree — JUMP!'
+        : chosenKind === 'river_log'
+          ? 'Drifting River Log — JUMP!'
+          : 'Trail Debris — JUMP!';
+    const labelUr =
+      chosenKind === 'fallen_tree'
+        ? 'راستے میں گرا ہوا درخت — جمپ کریں!'
+        : chosenKind === 'river_log'
+          ? 'دریا میں بہتا تنا — جمپ کریں!'
+          : 'راستے میں ملبہ — جمپ کریں!';
+
+    const haz: ExpeditionHazard = {
+      id: `dyn-haz-${seq}`,
+      kind: chosenKind,
+      label,
+      labelUr,
+      x: ss.centerX + laneBias,
+      y: ss.elevation,
+      z: spawnZ,
+      width,
+      length,
+      heading: ss.tangentAngle,
+      damage: chosenKind === 'fallen_tree' ? 18 : chosenKind === 'river_log' ? 14 : 13,
+      isDynamic: true,
+      driftSpeed: chosenKind === 'river_log' ? 1.55 : undefined,
+      driftCenter: chosenKind === 'river_log' ? ss.centerX : undefined,
+      dropOffsetY: chosenKind === 'river_log' ? 0.6 : 2.8,
+      spawnedAtSec: this.elapsedSec,
+    };
+
+    trail.hazards.push(haz);
+    this.pendingEvents.push({ type: 'dynamic_obstacle_spawned', label });
+    return haz;
   }
 
   private updatePlayerMovement(dt: number, input: SimInput): void {
@@ -981,7 +1845,13 @@ export class GameSimulation {
       Math.cos(input.cameraYaw) * input.moveZ - Math.sin(input.cameraYaw) * input.moveX;
 
     const wasSwimming = this.isSwimming;
-    const groundAtPlayer = getTerrainHeight(this.playerX, this.playerZ, terrain);
+    const bridgeDeckAtPlayer = cfg.aquaticOnly
+      ? null
+      : getWorldBridgeDeckHeightAt(this.playerX, this.playerZ, terrain);
+    const groundAtPlayer =
+      bridgeDeckAtPlayer !== null
+        ? bridgeDeckAtPlayer
+        : getTerrainHeight(this.playerX, this.playerZ, terrain);
     const inWater = groundAtPlayer < WATER_LEVEL - 0.05;
     this.isSwimming = inWater && !this.isAirborne;
 
@@ -1073,7 +1943,11 @@ export class GameSimulation {
 
     this.playerX = nextX;
     this.playerZ = nextZ;
-    const newGround = getTerrainHeight(this.playerX, this.playerZ, terrain);
+    const newBridgeDeck = cfg.aquaticOnly
+      ? null
+      : getWorldBridgeDeckHeightAt(this.playerX, this.playerZ, terrain);
+    const newGround =
+      newBridgeDeck !== null ? newBridgeDeck : getTerrainHeight(this.playerX, this.playerZ, terrain);
     const overWater = newGround < WATER_LEVEL - 0.05;
 
     if (this.isAirborne) {
@@ -1293,20 +2167,22 @@ export class GameSimulation {
           npc.gait = 'gallop';
           if (npc.stateTimer <= 0) npc.aiState = 'wander';
         } else {
-          const detectRange = isStealthed ? 11.0 : 38.0 + Math.min(10, this.round * 2);
+          const diffNpc = this.getProgressiveDifficulty();
+          const detectRange = isStealthed ? 11.0 : 34.0 + Math.min(14, (diffNpc.difficultyFactor - 0.72) * 14);
           if (this.mode === 'wild_life' && dPlayer < detectRange && !(playerIsAquatic && this.isDiving)) {
             const toPlayer = Math.atan2(this.playerX - npc.x, this.playerZ - npc.z);
             npc.heading = lerpAngle(npc.heading, toPlayer, 8 * dt);
 
             if (dPlayer < 3.0 && this.meleeHitCooldown <= 0 && !this.keepExploring && this.lungeTimer <= 0) {
               this.meleeHitCooldown = 1.25;
-              this.applyPlayerHurt(16, 'Shikari struck! Charge / Pounce / Slam (F / Space)!');
+              this.applyPlayerHurt(Math.round(16 * diffNpc.damageScale), 'Shikari struck! Charge / Pounce / Slam (F / Space)!');
             }
 
             if (dPlayer > 24 && !playerIsAquatic) {
               npc.aiState = 'stalk';
-              npc.vx = Math.sin(npc.heading) * (6.2 + Math.min(1.6, this.round * 0.4));
-              npc.vz = Math.cos(npc.heading) * (6.2 + Math.min(1.6, this.round * 0.4));
+              const stalkSpd = (6.0 + Math.min(1.6, this.round * 0.4)) * diffNpc.speedScale;
+              npc.vx = Math.sin(npc.heading) * stalkSpd;
+              npc.vz = Math.cos(npc.heading) * stalkSpd;
               npc.gait = 'gallop';
               activeWarning = 'Shikari hunting you — prepare to defend or leap!';
             } else {
@@ -1315,7 +2191,7 @@ export class GameSimulation {
               npc.gait = 'freeze';
               if (npc.aiState !== 'aiming') {
                 npc.aiState = 'aiming';
-                npc.stateTimer = Math.max(0.85, 1.35 - this.round * 0.1);
+                npc.stateTimer = Math.max(0.85, 1.45 - (diffNpc.difficultyFactor - 0.72) * 0.45);
               } else {
                 npc.stateTimer -= dt;
                 activeWarning = `Shikari aiming (${npc.stateTimer.toFixed(1)}s) — Leap / Charge!`;
@@ -1324,7 +2200,7 @@ export class GameSimulation {
                   const dy = this.playerY + 0.75 - (npc.y + 1.35);
                   const dz = this.playerZ - npc.z;
                   const dist3 = Math.max(0.1, Math.hypot(dx, dy, dz));
-                  const shotSpeed = 46;
+                  const shotSpeed = 42 + Math.min(10, (diffNpc.difficultyFactor - 0.72) * 9);
                   this.shikariShots.push({
                     id: `shot-${++this.dartSeq}`,
                     x: npc.x + Math.sin(npc.heading) * 1.1,
@@ -1336,7 +2212,7 @@ export class GameSimulation {
                     life: 1.5,
                   });
                   this.pendingEvents.push({ type: 'shikari_shot' });
-                  npc.stateTimer = Math.max(1.2, 2.0 - this.round * 0.15);
+                  npc.stateTimer = Math.max(1.2, 2.2 - (diffNpc.difficultyFactor - 0.72) * 0.75);
                 }
               }
             }
@@ -1404,10 +2280,10 @@ export class GameSimulation {
           continue;
         }
 
-        const sprintingPhotoSpook =
-          this.mode === 'photo_safari' && this.playerGait === 'gallop' ? 19.5 : 7.5;
+        const drivingSpook =
+          this.mode === 'jungle_expedition' && Math.abs(this.playerSpeed) > 13.5 ? 21.0 : 8.0;
         const threatRange =
-          this.mode === 'photo_safari' ? sprintingPhotoSpook : isStealthed ? 6.5 : 16.0;
+          this.mode === 'jungle_expedition' ? drivingSpook : isStealthed ? 6.5 : 16.0;
         if (dPlayer < threatRange && npc.aiState === 'wander') {
           npc.aiState = 'alert_freeze';
           npc.stateTimer = 0.55;
@@ -1513,9 +2389,10 @@ export class GameSimulation {
           (ANIMALS[this.animalId].role === 'herbivore' || this.animalId === 'brown_bear') &&
           dPlayer < 30
         ) {
+          const diffPred = this.getProgressiveDifficulty();
           const toPlayer = Math.atan2(this.playerX - npc.x, this.playerZ - npc.z);
           npc.heading = lerpAngle(npc.heading, toPlayer, 7 * dt);
-          const chaseSpeed = dPlayer < 9 ? 11.6 : 9.6;
+          const chaseSpeed = (dPlayer < 9 ? 11.4 : 9.4) * diffPred.speedScale;
           npc.vx = Math.sin(npc.heading) * chaseSpeed;
           npc.vz = Math.cos(npc.heading) * chaseSpeed;
           npc.gait = dPlayer < 6.0 ? 'lunge' : 'gallop';
@@ -1556,11 +2433,30 @@ export class GameSimulation {
             }
           }
         } else if (
-          this.mode === 'photo_safari' &&
-          this.playerGait === 'gallop' &&
-          dPlayer < 21
+          this.mode === 'jungle_expedition' &&
+          npc.isBlockingPath
         ) {
-          // Loud sprinting spooks shy Rare/Legendary wildlife into an exhilarating Action Sprint!
+          // Angry blocking animal stands ground on trail facing approaching driver
+          npc.heading = lerpAngle(
+            npc.heading,
+            Math.atan2(this.playerX - npc.x, this.playerZ - npc.z),
+            5 * dt,
+          );
+          if (dPlayer < 16 && dPlayer > 3.2) {
+            npc.vx = Math.sin(npc.heading) * 4.5;
+            npc.vz = Math.cos(npc.heading) * 4.5;
+            npc.gait = 'trot';
+          } else {
+            npc.vx = 0;
+            npc.vz = 0;
+            npc.gait = 'idle';
+          }
+        } else if (
+          this.mode === 'jungle_expedition' &&
+          Math.abs(this.playerSpeed) > 13.5 &&
+          dPlayer < 22
+        ) {
+          // Loud fast engine spooks wildlife into a dynamic Action Sprint!
           npc.aiState = 'flee';
           npc.stateTimer = 2.4;
           const awayAngle = Math.atan2(npc.x - this.playerX, npc.z - this.playerZ);
@@ -1585,7 +2481,7 @@ export class GameSimulation {
       const isWaterCreature = npc.species === 'river_fish' || npc.species === 'indus_dolphin_npc';
 
       if (isWaterCreature) {
-        if (isWaterAt(nx, nz, terrain)) {
+        if (this.mode === 'jungle_expedition' || isWaterAt(nx, nz, terrain)) {
           npc.x = nx;
           npc.z = nz;
         } else {
@@ -1593,15 +2489,20 @@ export class GameSimulation {
         }
         npc.y = WATER_LEVEL - 0.15;
       } else {
-        const dist = Math.hypot(nx, nz);
-        if (dist < PLAYABLE_RADIUS - 6 && !isWaterAt(nx, nz, terrain)) {
+        const outOfBounds =
+          this.mode === 'jungle_expedition'
+            ? Math.abs(nx) > 150 || nz < -20 || nz > this.trailLengthMeters + 30
+            : Math.hypot(nx, nz) >= PLAYABLE_RADIUS - 6;
+        const npcBridgeY = getWorldBridgeDeckHeightAt(nx, nz, terrain);
+        if (!outOfBounds && (npcBridgeY !== null || !isWaterAt(nx, nz, terrain))) {
           npc.x = nx;
           npc.z = nz;
         } else {
           npc.heading = normalizeAngle(npc.heading + Math.PI * 0.65);
         }
         const hopOffset = npc.aiState === 'flee' ? Math.abs(Math.sin(npc.hopPhase)) * 0.55 : 0;
-        npc.y = getTerrainHeight(npc.x, npc.z, terrain) + hopOffset;
+        const curBridgeY = getWorldBridgeDeckHeightAt(npc.x, npc.z, terrain);
+        npc.y = (curBridgeY !== null ? curBridgeY : getTerrainHeight(npc.x, npc.z, terrain)) + hopOffset;
       }
     }
 
@@ -1633,28 +2534,43 @@ export class GameSimulation {
     const isAquaticPlayer = this.animalId === 'indus_dolphin';
 
     const clampNpcPos = (npc: NpcActor, nx: number, nz: number) => {
-      const r = Math.hypot(nx, nz);
-      if (r > PLAYABLE_RADIUS - 4) {
-        const s = (PLAYABLE_RADIUS - 4) / r;
-        nx *= s;
-        nz *= s;
+      if (this.mode !== 'jungle_expedition') {
+        const r = Math.hypot(nx, nz);
+        if (r > PLAYABLE_RADIUS - 4) {
+          const s = (PLAYABLE_RADIUS - 4) / r;
+          nx *= s;
+          nz *= s;
+        }
       }
       const isWaterCreature =
         npc.species === 'river_fish' || npc.species === 'indus_dolphin_npc';
-      if (isWaterCreature === isWaterAt(nx, nz, terrain)) {
+      if (this.mode === 'jungle_expedition' || isWaterCreature === isWaterAt(nx, nz, terrain)) {
         npc.x = nx;
         npc.z = nz;
       }
     };
 
     const clampPlayerPos = (nx: number, nz: number) => {
-      const r = Math.hypot(nx, nz);
-      if (r > PLAYABLE_RADIUS) {
-        const s = PLAYABLE_RADIUS / r;
-        nx *= s;
-        nz *= s;
+      if (this.mode !== 'jungle_expedition') {
+        const r = Math.hypot(nx, nz);
+        if (r > PLAYABLE_RADIUS) {
+          const s = PLAYABLE_RADIUS / r;
+          nx *= s;
+          nz *= s;
+        }
+        if (isAquaticPlayer && !isWaterAt(nx, nz, terrain)) return;
+      } else if (terrain.expeditionTrail) {
+        const ns = sampleTrailAtZ(nz, terrain.expeditionTrail);
+        const curS = sampleTrailAtZ(this.playerZ, terrain.expeditionTrail);
+        const vehHalfW = computeEffectiveVehicleStats(this.vehicleId, this.upgradeLevels).collisionWidth * 0.52;
+        const trackLimit = ns.isBridge
+          ? Math.max(1.15, ns.halfWidth - vehHalfW * 0.7)
+          : Math.max(3.6, ns.halfWidth * 0.86 - vehHalfW * 0.55);
+        const dx = nx - ns.centerX;
+        if (Math.abs(dx) > trackLimit && Math.abs(this.playerX - curS.centerX) <= trackLimit + 1.55) {
+          nx = ns.centerX + Math.sign(dx) * trackLimit;
+        }
       }
-      if (isAquaticPlayer && !isWaterAt(nx, nz, terrain)) return;
       this.playerX = nx;
       this.playerZ = nz;
     };
@@ -1899,9 +2815,10 @@ export class GameSimulation {
 
     if (this.mode !== 'wild_life' || this.keepExploring) return;
 
+    const diffSurv = this.getProgressiveDifficulty();
     const activityMult = this.playerGait === 'gallop' ? 1.5 : this.playerGait === 'idle' ? 0.55 : 1.0;
-    this.food = Math.max(0, this.food - 1.1 * activityMult * dt);
-    this.water = Math.max(0, this.water - 1.3 * activityMult * dt);
+    this.food = Math.max(0, this.food - 1.1 * activityMult * diffSurv.resourceDrainScale * dt);
+    this.water = Math.max(0, this.water - 1.3 * activityMult * diffSurv.resourceDrainScale * dt);
 
     const cfg = ANIMALS[this.animalId];
     const tempCold = Math.max(0, cfg.idealTempMin - this.temperatureC);
@@ -2051,18 +2968,29 @@ export class GameSimulation {
     const rarity: SpeciesRarity = isEvidence ? 'uncommon' : meta.rarity;
     const rarityInfo = SPECIES_RARITY_META[rarity];
 
+    const stats = computeEffectiveVehicleStats(this.vehicleId, this.upgradeLevels);
     const baseRarityPts = isEvidence ? 180 : meta.basePhotoPoints;
     const qualityMult = qualityGrade === 'S' ? 1.5 : qualityGrade === 'A' ? 1.2 : 1.0;
     const actionBonus = isAction ? 120 : 0;
     const callPoseBonus = posedByCall ? 70 : 0;
     const telephotoBonus = this.telephotoZoomed && dist >= 20 ? 50 : 0;
+    const speedBonus = this.mode === 'jungle_expedition' && Math.abs(this.playerSpeed) >= 12.5;
+    const speedMult = speedBonus ? 1.45 : 1.0;
+    const goldenMult = npc.isGolden ? GOLDEN_VARIANT_MULTIPLIER : 1.0;
+    const lensBoost = this.mode === 'jungle_expedition' ? stats.photoScoreBoost : 1.0;
     const dayMult = isSpeciesOfDay && !isEvidence ? 2 : 1;
 
     const projectedPoints =
-      Math.round(baseRarityPts * qualityMult + actionBonus + callPoseBonus + telephotoBonus) *
-      dayMult;
+      Math.round(
+        (baseRarityPts * qualityMult + actionBonus + callPoseBonus + telephotoBonus) *
+          speedMult *
+          goldenMult *
+          lensBoost,
+      ) * dayMult;
 
     const parts: string[] = [`${rarityInfo.label} ${baseRarityPts}`, `${qualityGrade} ×${qualityMult}`];
+    if (npc.isGolden) parts.push('Golden ×2.2');
+    if (speedBonus) parts.push('High-Speed ×1.45');
     if (actionBonus > 0) parts.push(`Action +${actionBonus}`);
     else if (callPoseBonus > 0) parts.push(`Pose +${callPoseBonus}`);
     if (telephotoBonus > 0) parts.push(`Tele +${telephotoBonus}`);
@@ -2070,16 +2998,20 @@ export class GameSimulation {
 
     return {
       qualityGrade,
-      actionTag,
+      actionTag: npc.isGolden ? 'GOLDEN VARIANT!' : actionTag,
       isAction,
       posedByCall,
       isSpeciesOfDay,
       isEvidence,
+      isGolden: Boolean(npc.isGolden),
+      speedBonus,
       rarity,
       rarityLabel: rarityInfo.label,
       projectedPoints,
       scoreBreakdownText: parts.join(' · '),
-      speciesName: isEvidence ? `${npc.name} (Evidence)` : meta.name,
+      speciesName: isEvidence
+        ? `${npc.name} (Evidence)`
+        : `${npc.isGolden ? 'Golden ' : ''}${meta.name}`,
       scientificName: isEvidence ? 'Anti-Poaching Case File' : meta.scientificName,
     };
   }
@@ -2091,8 +3023,8 @@ export class GameSimulation {
     const fwdX = Math.sin(cameraYaw);
     const fwdZ = Math.cos(cameraYaw);
     const zoomed = this.telephotoZoomed || (this.mode === 'ranger_patrol' && this.equippedTool === 'camera');
-    const maxDist = zoomed ? 58 : isManualSnap ? 44 : 42;
-    const minDot = isManualSnap ? 0.85 : 0.885;
+    const maxDist = zoomed ? 66 : isManualSnap ? 48 : 46;
+    const minDot = isManualSnap ? 0.84 : 0.87;
 
     let bestNpc: NpcActor | null = null;
     let bestDot = 0;
@@ -2101,7 +3033,7 @@ export class GameSimulation {
 
     for (const npc of this.layout.npcs) {
       if (npc.kind === 'shikari') continue;
-      if (this.mode === 'photo_safari' && (npc.kind === 'poacher' || npc.kind === 'trapped_animal')) {
+      if (this.mode === 'jungle_expedition' && (npc.kind === 'poacher' || npc.kind === 'trapped_animal')) {
         continue;
       }
       if (npc.aiState === 'arrested' || npc.aiState === 'rescued') continue;
@@ -2116,13 +3048,15 @@ export class GameSimulation {
         const alreadyKnown =
           npc.kind === 'poacher'
             ? this.evidenceActorIds.has(npc.id)
-            : this.photographedSpecies.has(npc.species);
+            : this.photographedSpecies.has(npc.species) && !npc.isGolden;
         const rarityBonusRank =
-          FIELD_GUIDE_SPECIES[npc.species].rarity === 'legendary'
-            ? -8
-            : FIELD_GUIDE_SPECIES[npc.species].rarity === 'rare'
-              ? -4
-              : 0;
+          npc.isGolden
+            ? -12
+            : FIELD_GUIDE_SPECIES[npc.species].rarity === 'legendary'
+              ? -8
+              : FIELD_GUIDE_SPECIES[npc.species].rarity === 'rare'
+                ? -4
+                : 0;
         const rank = dist + (alreadyKnown ? 16 : 0) + rarityBonusRank;
         if (rank < bestRank) {
           bestRank = rank;
@@ -2172,10 +3106,15 @@ export class GameSimulation {
       return;
     }
 
+    const wasNewGolden = Boolean(npc.isGolden && !this.goldenSpeciesFoundInRun.has(npc.species));
     const wasNewSpecies = !this.photographedSpecies.has(npc.species);
     npc.photographed = true;
     this.photographedSpecies.add(npc.species);
     this.photosTaken = this.photographedSpecies.size;
+    if (wasNewGolden) {
+      this.goldenSpeciesFoundInRun.add(npc.species);
+      this.goldenPhotosCount += 1;
+    }
 
     const isRareOrLeg = info.rarity === 'rare' || info.rarity === 'legendary';
     if (info.qualityGrade === 'S') this.sRankCount += 1;
@@ -2184,7 +3123,7 @@ export class GameSimulation {
     const prevBest = this.bestScoreBySpecies.get(npc.species) ?? 0;
     let earned = 0;
 
-    if (wasNewSpecies) {
+    if (wasNewSpecies || wasNewGolden) {
       this.photoCombo += 1;
       const comboBonus = (this.photoCombo - 1) * 85;
       earned = info.projectedPoints + comboBonus;
@@ -2192,9 +3131,10 @@ export class GameSimulation {
       if (isRareOrLeg) this.rareShotsCount += 1;
       const baseXp =
         (info.rarity === 'legendary' ? 115 : info.rarity === 'rare' ? 95 : 70) *
-        (info.qualityGrade === 'S' ? 1.3 : 1);
+        (info.qualityGrade === 'S' ? 1.3 : 1) *
+        (wasNewGolden ? 1.5 : 1);
       this.awardRunXp(Math.round(baseXp * (info.isSpeciesOfDay ? 1.5 : 1)));
-      this.adjustConservation(isRareOrLeg || info.isSpeciesOfDay ? 10 : 6, {
+      this.adjustConservation(isRareOrLeg || info.isSpeciesOfDay || wasNewGolden ? 10 : 6, {
         photosLogged: 1,
       });
     } else if (isManual) {
@@ -2209,6 +3149,12 @@ export class GameSimulation {
     }
 
     if (earned > 0) {
+      if (this.mode === 'jungle_expedition') {
+        this.xCount = Math.min(8, this.xCount + 1);
+        this.xCountBest = Math.max(this.xCountBest, this.xCount);
+        this.xCountTimer = 6.8;
+        earned = Math.round(earned * this.xCount);
+      }
       this.score += earned;
       this.photoScoreTotal += earned;
       if (earned > this.bestPhotoScore) {
@@ -2217,40 +3163,27 @@ export class GameSimulation {
       }
     }
 
-    // Track Photo Safari Field Challenge progress & award completion bonus
-    if (this.mode === 'photo_safari') {
+    if (this.mode === 'jungle_expedition') {
       if (isRareOrLeg && (info.qualityGrade === 'A' || info.qualityGrade === 'S')) {
         this.rareQualityPhotosCount += 1;
       }
       if (info.isAction || info.qualityGrade === 'S') {
         this.motionOrSRankCount += 1;
       }
-      if (
-        (this.telephotoZoomed || info.posedByCall) &&
-        info.qualityGrade === 'S'
-      ) {
+      if ((this.telephotoZoomed || info.posedByCall) && info.qualityGrade === 'S') {
         this.telephotoCallPortraitCount += 1;
       }
 
-      const chal = this.getSafariChallengeMeta(this.round);
-      if (!this.safariChallengeDone && chal.done) {
-        this.safariChallengeDone = true;
-        this.score += chal.bonus;
-        this.photoScoreTotal += chal.bonus;
-        this.awardRunXp(75);
-        this.adjustConservation(6);
+      if (wasNewSpecies || wasNewGolden || earned > 0) {
+        const tagNote = wasNewGolden
+          ? ' · GOLDEN 2.2×!'
+          : info.speedBonus
+            ? ' · HIGH-SPEED BONUS!'
+            : info.isSpeciesOfDay
+              ? ' · 2× DAILY!'
+              : '';
         this.pushStatus(
-          `Challenge Complete: ${chal.title}! +${chal.bonus} pts & +6% Conservation!`,
-          3.4,
-        );
-      } else if (wasNewSpecies || earned > 0) {
-        const tagNote = info.isSpeciesOfDay
-          ? ' · 2× SPECIES OF THE DAY!'
-          : info.actionTag
-            ? ` · ${info.actionTag}`
-            : '';
-        this.pushStatus(
-          `${info.rarityLabel} ${info.qualityGrade}-Rank ${info.speciesName}! +${earned} pts${tagNote}`,
+          `${info.speciesName} (${info.qualityGrade}-Rank)! +${earned} pts${tagNote}`,
           3.2,
         );
       }
@@ -2269,12 +3202,13 @@ export class GameSimulation {
       qualityGrade: info.qualityGrade,
       photoScore: earned > 0 ? earned : info.projectedPoints,
       actionTag: info.actionTag,
+      isGolden: Boolean(npc.isGolden),
     });
   }
 
   private updatePhotoSafariViewfinder(dt: number, input: SimInput): void {
     const cameraEnabled =
-      this.mode === 'photo_safari' ||
+      this.mode === 'jungle_expedition' ||
       (this.mode === 'ranger_patrol' && this.equippedTool === 'camera');
     if (!cameraEnabled) {
       this.photoTarget = null;
@@ -2295,15 +3229,28 @@ export class GameSimulation {
       this.photoSteadySec = 0;
     }
 
-    const steadyFactor = this.playerSpeed < 1.5 ? 1.2 : this.playerSpeed < 7 ? 0.85 : 0.35;
+    const stats = computeEffectiveVehicleStats(this.vehicleId, this.upgradeLevels);
+    const captureGoalSec = this.mode === 'jungle_expedition' ? stats.captureTimeSec : 1.0;
+    const steadyFactor =
+      this.mode === 'jungle_expedition'
+        ? Math.abs(this.playerSpeed) < 6
+          ? 1.15
+          : Math.abs(this.playerSpeed) < 15
+            ? 0.95
+            : 0.78
+        : this.playerSpeed < 1.5
+          ? 1.2
+          : this.playerSpeed < 7
+            ? 0.85
+            : 0.35;
     const already =
       npc.kind === 'poacher'
         ? this.evidenceActorIds.has(npc.id)
-        : this.photographedSpecies.has(npc.species);
+        : npc.photographed || (this.photographedSpecies.has(npc.species) && !npc.isGolden);
 
     if (!already) {
       this.photoSteadySec += dt * steadyFactor;
-      if (this.photoSteadySec >= 1.0) {
+      if (this.photoSteadySec >= captureGoalSec) {
         this.photoSteadySec = 0;
         this.recordPhotoCapture(npc, dot, dist, false);
       }
@@ -2318,7 +3265,7 @@ export class GameSimulation {
       rarity: info.rarity,
       rarityLabel: info.rarityLabel,
       distance: Math.round(dist),
-      steadyProgress: already ? 1 : Math.min(1, this.photoSteadySec / 1.0),
+      steadyProgress: already ? 1 : Math.min(1, this.photoSteadySec / captureGoalSec),
       alreadyPhotographed: already,
       qualityGrade: info.qualityGrade,
       projectedPoints: info.projectedPoints,
@@ -2327,6 +3274,8 @@ export class GameSimulation {
       posedByCall: info.posedByCall,
       isSpeciesOfDay: info.isSpeciesOfDay,
       isEvidence: info.isEvidence,
+      isGolden: info.isGolden,
+      speedBonus: info.speedBonus,
     };
   }
 
@@ -2397,19 +3346,22 @@ export class GameSimulation {
         targetZ = closest.item.z;
         label = closest.item.label;
       }
-    } else if (this.mode === 'photo_safari') {
-      const unphotographed = this.layout.npcs.filter(
-        (n) =>
-          n.kind !== 'poacher' &&
-          n.kind !== 'shikari' &&
-          n.kind !== 'trapped_animal' &&
-          !this.photographedSpecies.has(n.species),
-      );
-      const closest = this.findClosest(unphotographed);
-      if (closest) {
-        targetX = closest.item.x;
-        targetZ = closest.item.z;
-        label = closest.item.name;
+    } else if (this.mode === 'jungle_expedition') {
+      const trail = this.layout.terrain.expeditionTrail;
+      if (trail && this.fuel < 35) {
+        const cans = trail.pickups.filter((p) => !p.collected && p.kind === 'fuel_can');
+        const c = this.findClosest(cans);
+        if (c) {
+          targetX = c.item.x;
+          targetZ = c.item.z;
+          label = 'Fuel Can';
+        }
+      } else if (trail) {
+        const aheadZ = Math.min(this.trailLengthMeters, this.playerZ + 45);
+        const s = sampleTrailAtZ(aheadZ, trail);
+        targetX = s.centerX;
+        targetZ = aheadZ;
+        label = this.playerZ >= this.trailLengthMeters - 120 ? 'Expedition Finish' : 'Trail Ahead';
       }
     }
 
@@ -2420,7 +3372,63 @@ export class GameSimulation {
     this.guideTargetLabel = label;
   }
 
+  private computeExpeditionRewards(victory: boolean): void {
+    const distRatio = Math.min(1, this.distanceMeters / Math.max(1, this.trailLengthMeters));
+    const goal = this.getRoundMissionMeta(this.round);
+    let stars = 0;
+    if (victory) {
+      stars = 1;
+      if (this.photosTaken >= Math.max(2, this.photosTarget) || goal.done) stars = 2;
+      if (goal.done && this.vehicleHealth >= this.maxVehicleHealth * 0.45 && this.photosTaken >= 3) {
+        stars = 3;
+      }
+    } else if (distRatio >= 0.45 && this.photosTaken >= 1) {
+      stars = 1;
+    }
+    this.starsEarned = stars;
+    const diffReward = this.getProgressiveDifficulty().rewardMultiplier;
+    this.coinsEarned = Math.round(
+      (distRatio * 75 +
+        this.photosTaken * 28 +
+        this.goldenPhotosCount * 65 +
+        this.trackCoinsCollected +
+        (this.xCountBest - 1) * 8 +
+        stars * 45 +
+        (victory ? 40 : 10)) *
+        diffReward,
+    );
+  }
+
   private checkVictoryOrDefeat(): void {
+    if (this.mode === 'jungle_expedition' && !this.keepExploring) {
+      if (this.vehicleHealth <= 0 || this.fuel <= 0) {
+        this.phase = 'gameover';
+        this.failReason =
+          this.fuel <= 0
+            ? 'Out of Fuel on the Wilderness Trail'
+            : 'Vehicle Hull Wrecked by Trail Hazards';
+        this.computeExpeditionRewards(false);
+        this.awardRunXp(Math.round(this.distanceMeters * 0.04) + this.photosTaken * 15);
+        this.pendingEvents.push({ type: 'game_over' });
+        return;
+      }
+
+      if (this.distanceMeters >= this.trailLengthMeters - 4) {
+        this.phase = 'victory';
+        const distBonus = Math.round(this.trailLengthMeters * 0.35);
+        const healthBonus = Math.round(this.vehicleHealth * 2.5);
+        const fuelBonus = Math.round(this.fuel * 1.5);
+        this.score += 350 + distBonus + healthBonus + fuelBonus;
+        this.computeExpeditionRewards(true);
+        this.awardRunXp(100 + this.starsEarned * 30);
+        this.adjustConservation(5 + this.starsEarned);
+        this.pushStatus(`Expedition Complete! Earned ${this.starsEarned}★ & +${this.coinsEarned} Coins!`, 3.6);
+        this.pendingEvents.push({ type: 'victory' });
+        return;
+      }
+      return;
+    }
+
     if (this.health <= 0 && this.mode === 'wild_life' && !this.keepExploring) {
       this.phase = 'gameover';
       this.adjustConservation(-10, { wildlifeHarm: 1 });
@@ -2448,8 +3456,6 @@ export class GameSimulation {
       this.animalsRescued >= this.animalsTrappedTotal &&
       this.snaresCleared >= this.snaresTotal
     ) {
-      won = true;
-    } else if (this.mode === 'photo_safari' && this.photosTaken >= this.photosTarget) {
       won = true;
     } else if (this.elapsedSec >= this.roundDurationSec) {
       // Timed 1-2 minute round completion: conclude cleanly so players progress & receive new missions!
@@ -2563,6 +3569,41 @@ export class GameSimulation {
       guideDistance: this.guideDistance,
       statusMessage: this.statusMessage,
       failReason: this.failReason,
+      vehicleId: this.vehicleId,
+      fuel: Math.round(this.fuel),
+      maxFuel: Math.round(this.maxFuel),
+      vehicleHealth: Math.round(this.vehicleHealth),
+      maxVehicleHealth: Math.round(this.maxVehicleHealth),
+      distanceMeters: Math.round(this.distanceMeters),
+      trailLengthMeters: Math.round(this.trailLengthMeters),
+      expeditionGoalTitle: this.expeditionGoalMeta.title,
+      expeditionGoalProgress: mission.progress,
+      expeditionGoalDone: mission.done,
+      nextHazardKind: this.nextHazardKind,
+      nextHazardLabel: this.nextHazardLabel,
+      nextHazardDistance: this.nextHazardDistance,
+      activeEventLabel: this.activeEventLabel,
+      isNightSection: this.isNightSection,
+      isStormSection: this.isStormSection,
+      inMud: this.inMud,
+      onBridge: this.onBridge,
+      headlightsOn: this.headlightsOn,
+      starsEarned: this.starsEarned,
+      coinsEarned: this.coinsEarned,
+      goldenPhotosCount: this.goldenPhotosCount,
+      speedKmh: Math.round(Math.abs(this.playerSpeed) * 3.4),
+      xCount: this.xCount,
+      xCountTimer: Number(this.xCountTimer.toFixed(1)),
+      xCountBest: this.xCountBest,
+      crashActive: this.crashTimer > 0,
+      vehicleFlipped: this.vehicleFlipped,
+      ragdollActive: this.vehicleFlipped && this.crashTimer > 0,
+      vehicleJumpCooldown: Number(this.vehicleJumpCooldown.toFixed(2)),
+      boostActive: this.boostTimer > 0,
+      checkpointsPassed: this.checkpointsPassed,
+      checkpointsTotal: this.checkpointsTotal,
+      difficultyFactor: this.getProgressiveDifficulty().difficultyFactor,
+      difficultyTier: this.getProgressiveDifficulty().tier,
     };
   }
 }

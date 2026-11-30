@@ -1,5 +1,8 @@
 import { AnimalConfig, AnimalId, FieldGuideSpecies, NpcSpeciesId, SpeciesRarity } from '../types/game';
 
+export const GOLDEN_VARIANT_MULTIPLIER = 2.2;
+export const FIELD_GUIDE_COLLECTION_GOAL = 16;
+
 export const SPECIES_RARITY_META: Record<
   SpeciesRarity,
   {

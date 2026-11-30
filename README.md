@@ -3,7 +3,7 @@
 **Play Live on GitHub Pages:** https://talha2281.github.io/wilds-pakistan/  
 **GitHub Repository:** https://github.com/Talha2281/wilds-pakistan
 
-**Wild Pakistan – The Last Wilderness** is a free, browser-based 3D WebGL wildlife survival, anti-poaching Ranger Patrol, and wildlife Photo Safari conservation game set across five iconic Pakistani ecosystems. Built with Three.js, React, TypeScript, Tailwind CSS, procedural Web Audio synthesis, Supabase, Firebase Google Sheets feedback integration, and offline-ready PWA support.
+**Wild Pakistan – The Last Wilderness** is a free, browser-based 3D WebGL wildlife survival, anti-poaching Ranger Patrol, and Jungle Expedition vehicle-photography adventure set across five iconic Pakistani ecosystems. Built with Three.js, React, TypeScript, Tailwind CSS, procedural Web Audio synthesis, Supabase, Firebase Google Sheets feedback integration, and offline-ready PWA support.
 
 ---
 
@@ -20,9 +20,9 @@
   - `[2] Camera`: Log poacher evidence & wildlife sightings to boost Conservation %.
   - `[3] Tranq Dart`: Sedate poachers, arrest them up close, rescue caged animals, and dismantle illegal snares.
   - Includes live WebSocket **Co-op Squads** (Rangers & Wildlife Packs).
-- **Photo Safari**: Non-violent 3D wildlife photography mode where predators remain calm.
-  - **Rarity × Quality Scoring**: Multiplies species rarity (**Common 100 · Rare 220 · Legendary 400 pts**) by frame quality (**S-Rank 2.0× · A-Rank 1.5× · B-Rank 1.1× · C-Rank 0.7×**), plus **1.5× Action Pose**, **2× Species of the Day**, and **Rotating Field Challenges**.
-  - **Telephoto & Call**: Toggle `2.2×` Telephoto (`F`), press Wildlife Call (`E`) for portrait poses, snap real JPEG album photos, and submit totals to the shared leaderboard.
+- **Jungle Expedition**: Drive a **Karakoram 4×4 Jeep**, **Markhor Trail Bike**, or **Indus River Boat** along winding seeded trails across all 5 biomes while managing hull health and fuel.
+  - **Hazards & Events**: Dodge fallen logs, rockslides, narrow bridges, mud patches, river crossings, storm fog, night headlight sections, angry blocking animals (`E` horn), and patrolling poacher trucks.
+  - **Driving Photography & Upgrades**: Hold wildlife in the viewfinder (~1s auto-capture) or zoom (`F`), chase off-path **2.2× Golden Variants**, earn stars & coins, and upgrade vehicle armor, fuel tank, camera lens, and repair kit.
 
 ### 2. Five Expanded Pakistani Biomes (>= 350m Playable Radius)
 1. **Northern Mountains** *(Karakoram & Hunza)* – Snow peaks, pine ridges, Markhor & Snow Leopards.

@@ -53,8 +53,8 @@ export function PhotoAlbumModal({
               </h2>
               <p className="text-xs text-slate-400">
                 {lang === 'ur'
-                  ? 'فوٹو سفاری کی محفوظ تصاویر شیئر یا ڈاؤن لوڈ کریں'
-                  : 'Real 3D snapshots captured during Photo Safari expeditions'}
+                  ? 'جنگل ایکسپیڈیشن کی محفوظ تصاویر شیئر یا ڈاؤن لوڈ کریں'
+                  : 'Real 3D snapshots captured during Jungle Expedition runs'}
               </p>
             </div>
           </div>
@@ -100,8 +100,8 @@ export function PhotoAlbumModal({
               <Camera className="mx-auto h-8 w-8 text-slate-500" />
               <p className="mt-2 text-sm font-medium text-slate-300">
                 {lang === 'ur'
-                  ? 'ابھی کوئی تصویر محفوظ نہیں ہے۔ فوٹو سفاری کھیلیں!'
-                  : 'No photos saved yet. Play Photo Safari and frame wildlife steady to save snapshots!'}
+                  ? 'ابھی کوئی تصویر محفوظ نہیں ہے۔ جنگل ایکسپیڈیشن کھیلیں!'
+                  : 'No photos saved yet. Play Jungle Expedition and frame wildlife steady to save snapshots!'}
               </p>
             </div>
           ) : (
@@ -127,6 +127,11 @@ export function PhotoAlbumModal({
                               className={`rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase ${rarityInfo.badgeCls}`}
                             >
                               {rarityInfo.label}
+                            </span>
+                          )}
+                          {photo.isGolden && (
+                            <span className="rounded bg-amber-300 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
+                              GOLDEN 2.2×
                             </span>
                           )}
                           {photo.qualityGrade && (

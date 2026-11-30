@@ -9,10 +9,16 @@ import {
   Box,
   Calendar,
   Camera,
+  Car,
+  ChevronUp,
+  Coins,
   Compass,
   Crosshair,
   Droplets,
   Flame,
+  Fuel,
+  Gamepad2,
+  Gauge,
   Globe,
   History,
   Home,
@@ -24,12 +30,14 @@ import {
   Shield,
   ShieldCheck,
   Sparkles,
+  Star,
   Trophy,
   Users,
   Utensils,
   Volume2,
   VolumeX,
   Wind,
+  Wrench,
   Zap,
   ZoomIn,
   MessageSquarePlus,
@@ -45,23 +53,35 @@ import { PWAInstallButton } from '../components/PWAInstallButton';
 import { RecordsModal } from '../components/RecordsModal';
 import { TouchControls } from '../components/TouchControls';
 import { TutorialOverlay } from '../components/TutorialOverlay';
-import { ALL_CHARACTERS, ANIMALS, FIELD_GUIDE_SPECIES, SPECIES_RARITY_META } from '../data/animals';
+import {
+  ALL_CHARACTERS,
+  ANIMALS,
+  FIELD_GUIDE_COLLECTION_GOAL,
+  FIELD_GUIDE_SPECIES,
+  SPECIES_RARITY_META,
+} from '../data/animals';
 import { AuthAccount, syncCurrentAccountXp } from '../data/auth';
 import { BIOMES, BIOME_LIST } from '../data/biomes';
 import { getConservationEnding, loadConservationMap } from '../data/conservation';
 import { getDailyExpedition, getWeeklyChallenge } from '../data/dailyExpedition';
+import { shouldPromptForFeedback } from '../data/feedback';
 import { COPY, useLanguage } from '../data/i18n';
 import { loadSavedPhotos, saveCapturedPhoto } from '../data/photos';
 import {
   addProgressionXp,
+  awardExpeditionRewards,
   equipSkin,
   getEquippedSkin,
   getLevelFromXp,
   isAnimalUnlocked,
   isSkinUnlocked,
+  isVehicleAvailable,
   loadProgression,
   markTutorialCompleted,
+  purchaseUpgrade,
   recordDailyCompletion,
+  selectVehicle,
+  unlockVehicleWithCoins,
   updateWeeklyProgress,
 } from '../data/progression';
 import {
@@ -75,8 +95,17 @@ import {
   submitSharedRecord,
   setLastPlayerName,
 } from '../data/records';
+import {
+  UPGRADE_CATALOG,
+  UPGRADE_ORDER,
+  VEHICLES,
+  VEHICLE_ORDER,
+  computeEffectiveVehicleStats,
+  getUpgradeCost,
+} from '../data/vehicles';
 import { WildScene } from '../game/WildScene';
 import { CoopClient, CoopTransportKind } from '../sim/coopClient';
+import { getExpeditionGoalMeta } from '../sim/expeditionTrail';
 import { GameSimulation } from '../sim/worldSim';
 import {
   AnimalId,
@@ -91,6 +120,8 @@ import {
   SeasonId,
   SimEvent,
   SimSnapshot,
+  UpgradeId,
+  VehicleId,
   WeatherId,
 } from '../types/game';
 
@@ -147,8 +178,10 @@ export function GamePage({
   const [carryRunXp, setCarryRunXp] = useState(0);
   const [runKey, setRunKey] = useState(0);
 
-  // Progression & Skins
+  // Progression, Vehicles & Skins
   const [prog, setProg] = useState(() => loadProgression());
+  const [vehicleId, setVehicleId] = useState<VehicleId>(() => loadProgression().selectedVehicle);
+  const [shopNotice, setShopNotice] = useState('');
   const levelInfo = useMemo(() => getLevelFromXp(prog.xp), [prog.xp]);
   const conservationMap = useMemo(() => loadConservationMap(), [screen, runKey]);
 
@@ -171,8 +204,17 @@ export function GamePage({
   const [showGlbModal, setShowGlbModal] = useState(false);
   const [showAlbum, setShowAlbum] = useState(false);
   const [showTutorial, setShowTutorial] = useState(() => !loadProgression().tutorialCompleted);
+  const [showTouchPad, setShowTouchPad] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.innerWidth < 1024 ||
+      Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
+      (navigator.maxTouchPoints ?? 0) > 0
+    );
+  });
   const [records, setRecords] = useState<PlayerRecord[]>(() => loadLocalRecords());
   const [savedPhotos, setSavedPhotos] = useState<SavedPhotoEntry[]>(() => loadSavedPhotos());
+  const [runPhotos, setRunPhotos] = useState<SavedPhotoEntry[]>([]);
   const [shutterFlash, setShutterFlash] = useState(false);
   const [lastSaveStatus, setLastSaveStatus] = useState<SaveRecordResult | null>(null);
 
@@ -219,8 +261,11 @@ export function GamePage({
   const handleSelectMode = (nextMode: GameMode) => {
     setIsDailyMode(false);
     setMode(nextMode);
-    if (nextMode === 'ranger_patrol' || nextMode === 'photo_safari') {
+    if (nextMode === 'ranger_patrol' || nextMode === 'jungle_expedition') {
       setAnimalId('ranger');
+      if (nextMode === 'jungle_expedition' && !isVehicleAvailable(vehicleId, prog, biomeId)) {
+        setVehicleId('jeep');
+      }
     } else if (animalId === 'ranger') {
       setAnimalId('markhor');
       setBiomeId(ANIMALS.markhor.homeBiome);
@@ -239,6 +284,36 @@ export function GamePage({
   const handleSelectBiome = (nextBiome: BiomeId) => {
     setBiomeId(nextBiome);
     setWeather(BIOMES[nextBiome].defaultWeather);
+    if (!isVehicleAvailable(vehicleId, prog, nextBiome)) {
+      setVehicleId('jeep');
+    }
+  };
+
+  const handleVehicleClick = (vId: VehicleId) => {
+    if (isVehicleAvailable(vId, prog, biomeId)) {
+      setProg(selectVehicle(vId, biomeId));
+      setVehicleId(vId);
+      setShopNotice('');
+      return;
+    }
+    const res = unlockVehicleWithCoins(vId);
+    setProg(res.state);
+    if (res.ok) {
+      setVehicleId(vId);
+      setShopNotice(`${VEHICLES[vId].name} unlocked!`);
+    } else if (res.reason) {
+      setShopNotice(res.reason);
+    }
+  };
+
+  const handleBuyUpgrade = (uId: UpgradeId) => {
+    const res = purchaseUpgrade(uId);
+    setProg(res.state);
+    if (res.ok) {
+      setShopNotice(`${UPGRADE_CATALOG[uId].name} upgraded to Lv ${res.state.upgradeLevels[uId]}!`);
+    } else if (res.reason) {
+      setShopNotice(res.reason);
+    }
   };
 
   const handleSelectCoopSquad = (enabled: boolean, squad: CoopSquadMode) => {
@@ -264,9 +339,21 @@ export function GamePage({
       if (recordSavedRef.current) return;
       recordSavedRef.current = true;
 
-      // Persistent Progression XP + Daily/Weekly Updates
       const runBonus = victory ? 120 : 25;
-      const nextProg = addProgressionXp(snap.xpEarned + runBonus);
+      let nextProg = prog;
+      if (snap.mode === 'jungle_expedition') {
+        const goldenSpecies = Array.from(simRef.current?.goldenSpeciesFoundInRun ?? []);
+        nextProg = awardExpeditionRewards({
+          xpDelta: snap.xpEarned + runBonus,
+          coinsDelta: snap.coinsEarned,
+          biomeId: snap.biomeId,
+          score: snap.score,
+          distanceMeters: snap.distanceMeters,
+          goldenSpecies,
+        });
+      } else {
+        nextProg = addProgressionXp(snap.xpEarned + runBonus);
+      }
       setProg(nextProg);
       void syncCurrentAccountXp(nextProg.xp);
 
@@ -303,6 +390,9 @@ export function GamePage({
         isDaily: snap.isDailyExpedition,
         conservationScore: snap.conservationScore,
         growthStage: snap.growthStage,
+        distanceMeters: snap.mode === 'jungle_expedition' ? snap.distanceMeters : undefined,
+        vehicleId: snap.mode === 'jungle_expedition' ? snap.vehicleId : undefined,
+        stars: snap.mode === 'jungle_expedition' ? snap.starsEarned : undefined,
       };
       void submitSharedRecord(rec).then((res) => {
         setLastSaveStatus(res);
@@ -312,13 +402,16 @@ export function GamePage({
         mode: snap.mode,
         animal: snap.animalId,
         biome: snap.biomeId,
+        vehicle: snap.vehicleId,
         round: snap.round,
         score: snap.score,
+        distanceMeters: snap.distanceMeters,
+        stars: snap.starsEarned,
         isDaily: snap.isDailyExpedition,
         conservationScore: snap.conservationScore,
       });
     },
-    [playerName, daily.dateKey],
+    [playerName, daily.dateKey, prog],
   );
 
   const handleEvents = useCallback(
@@ -358,11 +451,29 @@ export function GamePage({
         else if (ev.type === 'tool_switched') soundEngine.playSfx('tool_switch');
         else if (ev.type === 'binoculars_scout') soundEngine.playSfx('scout_ping');
         else if (ev.type === 'swim_enter' || ev.type === 'swim_exit') soundEngine.playSfx('splash');
+        else if (ev.type === 'fuel_pickup') soundEngine.playSfx('fuel_pickup');
+        else if (ev.type === 'repair_pickup') soundEngine.playSfx('repair_pickup');
+        else if (ev.type === 'coin_pickup') soundEngine.playSfx('coin_pickup');
+        else if (ev.type === 'boost_pad') soundEngine.playSfx('boost_pad');
+        else if (ev.type === 'ramp_jump' || ev.type === 'vehicle_jump')
+          soundEngine.playVehicleJump(simRef.current?.vehicleId ?? vehicleId);
+        else if (ev.type === 'hindrance_cleared') soundEngine.playSfx('hindrance_cleared');
+        else if (ev.type === 'dynamic_obstacle_spawned') soundEngine.playSfx('obstacle_spawn');
+        else if (ev.type === 'checkpoint') soundEngine.playSfx('checkpoint');
+        else if (ev.type === 'near_miss') soundEngine.playSfx('near_miss');
+        else if (
+          ev.type === 'hazard_hit' ||
+          ev.type === 'poacher_truck_hit' ||
+          ev.type === 'vehicle_crash' ||
+          ev.type === 'vehicle_flip'
+        ) {
+          soundEngine.playSfx('crash');
+        } else if (ev.type === 'horn_honk')
+          soundEngine.playVehicleHorn(simRef.current?.vehicleId ?? vehicleId);
         else if (ev.type === 'animal_call') soundEngine.playAnimalCall(animalId, mode);
         else if (ev.type === 'nearby_animal_call' && ev.speciesId) {
           soundEngine.playSpeciesSound(ev.speciesId as NpcSpeciesId, ev.distance ?? 18);
-        }
-        else if (ev.type === 'photo_captured') {
+        } else if (ev.type === 'photo_captured') {
           soundEngine.playSfx('shutter');
           setShutterFlash(true);
           window.setTimeout(() => setShutterFlash(false), 180);
@@ -386,8 +497,10 @@ export function GamePage({
                 qualityGrade: ev.qualityGrade,
                 photoScore: ev.photoScore,
                 actionTag: ev.actionTag,
+                isGolden: ev.isGolden,
               };
               setSavedPhotos(saveCapturedPhoto(entry));
+              setRunPhotos((prev) => [entry, ...prev].slice(0, 12));
             } catch {
               // Ignore WebGL readback failure
             }
@@ -395,20 +508,20 @@ export function GamePage({
         } else if (ev.type === 'victory') {
           soundEngine.playSfx('victory');
           if (simRef.current) persistRunRecord(simRef.current.getSnapshot(), true);
-          if (!feedbackPromptedRunRef.current) {
+          if (!feedbackPromptedRunRef.current && shouldPromptForFeedback(account?.email || playerName)) {
             feedbackPromptedRunRef.current = true;
             window.setTimeout(() => setShowFeedbackModal(true), 1200);
           }
         } else if (ev.type === 'game_over') {
           if (simRef.current) persistRunRecord(simRef.current.getSnapshot(), false);
-          if (!feedbackPromptedRunRef.current) {
+          if (!feedbackPromptedRunRef.current && shouldPromptForFeedback(account?.email || playerName)) {
             feedbackPromptedRunRef.current = true;
             window.setTimeout(() => setShowFeedbackModal(true), 1200);
           }
         }
       }
     },
-    [animalId, biomeId, mode, playerName, persistRunRecord],
+    [account?.email, animalId, biomeId, mode, playerName, persistRunRecord],
   );
 
   // Main 3D Simulation + Scene Lifecycle
@@ -421,13 +534,17 @@ export function GamePage({
     feedbackPromptedRunRef.current = false;
     setShowFeedbackModal(false);
     setLastSaveStatus(null);
+    setRunPhotos([]);
     const currentProg = loadProgression();
     const equippedSkin = getEquippedSkin(animalId, currentProg);
+    const activeVehicleId = isVehicleAvailable(vehicleId, currentProg, biomeId) ? vehicleId : 'jeep';
 
     const sim = new GameSimulation({
       mode,
       animalId,
       biomeId,
+      vehicleId: mode === 'jungle_expedition' ? activeVehicleId : undefined,
+      upgradeLevels: currentProg.upgradeLevels,
       season,
       weather,
       seed: isDailyMode ? daily.seed : coopEnabled ? coopSeedOverride : undefined,
@@ -463,6 +580,19 @@ export function GamePage({
             speed: snap.playerSpeed,
             weather: snap.weather,
           });
+          if (snap.mode === 'jungle_expedition' && snap.phase === 'playing') {
+            soundEngine.updateVehicleEngine(
+              snap.vehicleId,
+              snap.playerSpeed,
+              snap.isAirborne,
+              snap.boostActive,
+              snap.crashActive,
+              snap.isSwimming || snap.inMud,
+              snap.fuel <= 0,
+            );
+          } else {
+            soundEngine.stopVehicleEngine();
+          }
         },
         onEvents: (evs) => handleEvents(evs),
       },
@@ -547,6 +677,7 @@ export function GamePage({
     mode,
     animalId,
     biomeId,
+    vehicleId,
     season,
     weather,
     round,
@@ -721,7 +852,13 @@ export function GamePage({
                 <span className="font-bold text-emerald-300">
                   {t.xpProgress} · Level {levelInfo.level}
                 </span>
-                <span className="font-bold text-amber-300 tabular-nums">{prog.xp} XP</span>
+                <div className="flex items-center gap-2.5 tabular-nums">
+                  <span className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 font-bold text-amber-300">
+                    <Coins className="h-3.5 w-3.5" />
+                    {prog.coins} Coins
+                  </span>
+                  <span className="font-bold text-emerald-300">{prog.xp} XP</span>
+                </div>
               </div>
               <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-800">
                 <div
@@ -734,7 +871,7 @@ export function GamePage({
                   ? `${120 - prog.xp} XP to unlock Brown Bear`
                   : prog.xp < 240
                     ? `${240 - prog.xp} XP to unlock Indus River Dolphin`
-                    : 'All wildlife unlocked — keep earning XP for rare skins!'}
+                    : 'All wildlife unlocked — earn Coins in Jungle Expedition for vehicles & upgrades!'}
               </p>
             </div>
 
@@ -884,10 +1021,10 @@ export function GamePage({
                       icon: Shield,
                     },
                     {
-                      id: 'photo_safari' as GameMode,
-                      title: t.modes.photo_safari,
-                      desc: 'Capture real 3D snapshots into your album; predators leave you alone.',
-                      icon: Camera,
+                      id: 'jungle_expedition' as GameMode,
+                      title: t.modes.jungle_expedition,
+                      desc: 'Drive a Jeep, Bike, or Boat along winding trails, dodge hazards & snap wildlife.',
+                      icon: Car,
                     },
                   ]
                 ).map((m) => {
@@ -916,94 +1053,223 @@ export function GamePage({
             {/* Step 3: Character, Unlocks & Skins + Step 4: Biome */}
             <div className="grid gap-6 lg:grid-cols-2">
               <div className="rounded-2xl border border-white/10 bg-slate-900/90 p-5">
-                <div className="text-xs font-semibold tracking-wider text-emerald-300 uppercase">
-                  {t.animalLabel}
-                </div>
-                <div className="mt-3 space-y-2.5">
-                  {ALL_CHARACTERS.filter((c) =>
-                    mode === 'wild_life' ? c.id !== 'ranger' : c.id === 'ranger',
-                  ).map((char) => {
-                    const unlocked = isAnimalUnlocked(
-                      char.id,
-                      prog.xp,
-                      isDailyMode ? daily.animalId : undefined,
-                    );
-                    const active = animalId === char.id;
-                    return (
-                      <div
-                        key={char.id}
-                        className={`rounded-xl border px-4 py-3 transition-colors ${
-                          active
-                            ? 'border-emerald-400 bg-emerald-500/15'
-                            : unlocked
-                              ? 'border-white/10 bg-slate-950/60 hover:border-white/25'
-                              : 'border-white/5 bg-slate-950/35 opacity-70'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          disabled={!unlocked}
-                          onClick={() => handleSelectAnimal(char.id)}
-                          className="flex w-full flex-col gap-1 text-left"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-sm font-bold text-white">
-                              {lang === 'ur' ? char.nameUr : char.name}
-                            </span>
-                            {unlocked ? (
-                              <span className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-amber-300">
-                                Home: {BIOMES[char.homeBiome].name}
+                {mode === 'jungle_expedition' ? (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold tracking-wider text-emerald-300 uppercase">
+                        3. Expedition Garage &amp; Upgrade Shop
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-xs font-bold text-amber-300 tabular-nums">
+                        <Coins className="h-3.5 w-3.5" />
+                        {prog.coins}
+                      </span>
+                    </div>
+
+                    <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                      {VEHICLE_ORDER.map((vId) => {
+                        const v = VEHICLES[vId];
+                        const available = isVehicleAvailable(vId, prog, biomeId);
+                        const eff = computeEffectiveVehicleStats(vId, prog.upgradeLevels);
+                        const active = vehicleId === vId;
+                        const isRental = vId === 'boat' && biomeId === 'indus_river' && !prog.unlockedVehicles.includes('boat');
+                        return (
+                          <button
+                            key={vId}
+                            type="button"
+                            onClick={() => handleVehicleClick(vId)}
+                            className={`flex w-full flex-col justify-between gap-1 rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                              active
+                                ? 'border-emerald-400 bg-emerald-500/15'
+                                : available
+                                  ? 'border-white/10 bg-slate-950/60 hover:border-white/25'
+                                  : 'border-amber-400/25 bg-slate-950/45 hover:border-amber-400/60'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="truncate text-xs font-bold text-white">
+                                {lang === 'ur' ? v.nameUr : v.name}
                               </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                                <Lock className="h-3 w-3" />
-                                Unlock at {char.unlockXp} XP
-                              </span>
+                              {active ? (
+                                <span className="shrink-0 rounded bg-emerald-500 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                                  Selected ✓
+                                </span>
+                              ) : isRental ? (
+                                <span className="shrink-0 rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-sky-200">
+                                  River Rental
+                                </span>
+                              ) : available ? (
+                                <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-300">
+                                  Ready
+                                </span>
+                              ) : (
+                                <span className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
+                                  <Lock className="h-2.5 w-2.5" />
+                                  {v.unlockCoins} Coins
+                                </span>
+                              )}
+                            </div>
+                            <p className="line-clamp-2 text-[10px] leading-snug text-slate-300">
+                              {lang === 'ur' ? v.taglineUr : v.tagline}
+                            </p>
+                            <div className="flex flex-wrap gap-2 text-[10px] text-slate-400 tabular-nums">
+                              <span>{Math.round(eff.maxSpeed * 3.4)} km/h</span>
+                              <span>Hull {eff.maxHealth}</span>
+                              <span>Fuel {eff.maxFuel}</span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="mt-4 border-t border-white/10 pt-3">
+                      <div className="mb-2 flex items-center justify-between text-xs font-semibold text-amber-300">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Wrench className="h-3.5 w-3.5" />
+                          Vehicle Upgrades
+                        </span>
+                        <span className="text-[11px] text-slate-400 tabular-nums">
+                          Guide: {new Set(savedPhotos.map((p) => p.speciesId)).size + prog.goldenSpeciesFound.length}/{FIELD_GUIDE_COLLECTION_GOAL}
+                        </span>
+                      </div>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {UPGRADE_ORDER.map((uId) => {
+                          const spec = UPGRADE_CATALOG[uId];
+                          const lv = prog.upgradeLevels[uId] ?? 0;
+                          const cost = getUpgradeCost(uId, lv);
+                          const maxed = lv >= spec.maxLevel;
+                          return (
+                            <div
+                              key={uId}
+                              className="flex flex-col justify-between rounded-xl border border-white/10 bg-slate-950/70 p-2.5"
+                            >
+                              <div>
+                                <div className="flex items-center justify-between gap-1 text-xs font-bold text-white">
+                                  <span className="truncate">{lang === 'ur' ? spec.nameUr : spec.name}</span>
+                                  <span className="shrink-0 text-[10px] text-emerald-300 tabular-nums">
+                                    Lv {lv}/{spec.maxLevel}
+                                  </span>
+                                </div>
+                                <p className="mt-0.5 text-[10px] leading-snug text-slate-400">
+                                  {lang === 'ur' ? spec.descriptionUr : spec.description}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={maxed || prog.coins < cost}
+                                onClick={() => handleBuyUpgrade(uId)}
+                                className={`mt-2 w-full rounded-lg py-1 text-[11px] font-bold ${
+                                  maxed
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : prog.coins >= cost
+                                      ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                                      : 'bg-slate-800 text-slate-500'
+                                }`}
+                              >
+                                {maxed ? 'Max Level' : `Upgrade · ${cost} Coins`}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {shopNotice && (
+                        <div className="mt-2 rounded-lg bg-sky-500/15 px-3 py-1.5 text-[11px] font-semibold text-sky-200">
+                          {shopNotice}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-xs font-semibold tracking-wider text-emerald-300 uppercase">
+                      {t.animalLabel}
+                    </div>
+                    <div className="mt-3 space-y-2.5">
+                      {ALL_CHARACTERS.filter((c) =>
+                        mode === 'wild_life' ? c.id !== 'ranger' : c.id === 'ranger',
+                      ).map((char) => {
+                        const unlocked = isAnimalUnlocked(
+                          char.id,
+                          prog.xp,
+                          isDailyMode ? daily.animalId : undefined,
+                        );
+                        const active = animalId === char.id;
+                        return (
+                          <div
+                            key={char.id}
+                            className={`rounded-xl border px-4 py-3 transition-colors ${
+                              active
+                                ? 'border-emerald-400 bg-emerald-500/15'
+                                : unlocked
+                                  ? 'border-white/10 bg-slate-950/60 hover:border-white/25'
+                                  : 'border-white/5 bg-slate-950/35 opacity-70'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              disabled={!unlocked}
+                              onClick={() => handleSelectAnimal(char.id)}
+                              className="flex w-full flex-col gap-1 text-left"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-sm font-bold text-white">
+                                  {lang === 'ur' ? char.nameUr : char.name}
+                                </span>
+                                {unlocked ? (
+                                  <span className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-amber-300">
+                                    Home: {BIOMES[char.homeBiome].name}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                                    <Lock className="h-3 w-3" />
+                                    Unlock at {char.unlockXp} XP
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-slate-300">{char.shortDesc}</p>
+                            </button>
+
+                            {/* Coat Skins Selector when Selected */}
+                            {active && (
+                              <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-white/10 pt-2">
+                                {char.skins.map((sk) => {
+                                  const skUnlocked = isSkinUnlocked(sk, prog.xp);
+                                  const skActive = equippedSkin.id === sk.id;
+                                  return (
+                                    <button
+                                      key={sk.id}
+                                      type="button"
+                                      disabled={!skUnlocked}
+                                      onClick={() => setProg(equipSkin(char.id, sk.id))}
+                                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[10px] font-semibold ${
+                                        skActive
+                                          ? 'border-amber-300 bg-amber-500/20 text-amber-200'
+                                          : skUnlocked
+                                            ? 'border-white/15 bg-slate-900 text-slate-300 hover:border-white/30'
+                                            : 'border-white/5 bg-slate-950 text-slate-500'
+                                      }`}
+                                    >
+                                      <span
+                                        className="inline-block h-2.5 w-2.5 rounded-full border border-white/40"
+                                        style={{ backgroundColor: sk.primaryColor }}
+                                      />
+                                      <span>{lang === 'ur' ? sk.nameUr : sk.name}</span>
+                                      {!skUnlocked && <span>({sk.xpRequired} XP)</span>}
+                                    </button>
+                                  );
+                                })}
+                              </div>
                             )}
                           </div>
-                          <p className="text-xs text-slate-300">{char.shortDesc}</p>
-                        </button>
+                        );
+                      })}
+                    </div>
 
-                        {/* Coat Skins Selector when Selected */}
-                        {active && (
-                          <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-white/10 pt-2">
-                            {char.skins.map((sk) => {
-                              const skUnlocked = isSkinUnlocked(sk, prog.xp);
-                              const skActive = equippedSkin.id === sk.id;
-                              return (
-                                <button
-                                  key={sk.id}
-                                  type="button"
-                                  disabled={!skUnlocked}
-                                  onClick={() => setProg(equipSkin(char.id, sk.id))}
-                                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[10px] font-semibold ${
-                                    skActive
-                                      ? 'border-amber-300 bg-amber-500/20 text-amber-200'
-                                      : skUnlocked
-                                        ? 'border-white/15 bg-slate-900 text-slate-300 hover:border-white/30'
-                                        : 'border-white/5 bg-slate-950 text-slate-500'
-                                  }`}
-                                >
-                                  <span
-                                    className="inline-block h-2.5 w-2.5 rounded-full border border-white/40"
-                                    style={{ backgroundColor: sk.primaryColor }}
-                                  />
-                                  <span>{lang === 'ur' ? sk.nameUr : sk.name}</span>
-                                  {!skUnlocked && <span>({sk.xpRequired} XP)</span>}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <div className="mt-4 rounded-xl border border-amber-400/25 bg-amber-950/25 p-3 text-xs">
-                  <div className="font-semibold text-amber-300">Wilderness Challenge</div>
-                  <p className="mt-1 leading-relaxed text-slate-200">{selectedChar.challengeDesc}</p>
-                </div>
+                    <div className="mt-4 rounded-xl border border-amber-400/25 bg-amber-950/25 p-3 text-xs">
+                      <div className="font-semibold text-amber-300">Wilderness Challenge</div>
+                      <p className="mt-1 leading-relaxed text-slate-200">{selectedChar.challengeDesc}</p>
+                    </div>
+                  </>
+                )}
               </div>
 
               {/* Step 4: Biome, Conservation & Season */}
@@ -1034,7 +1300,7 @@ export function GamePage({
                   })}
                 </div>
 
-                {/* Biome Details + Conservation Meter */}
+                {/* Biome Details + Conservation Meter + Best Record */}
                 <div className="mt-3 rounded-xl border border-white/5 bg-slate-950/65 p-3.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-semibold text-white">{selectedBiome.region}</span>
@@ -1046,6 +1312,17 @@ export function GamePage({
                   <p className="mt-1 text-xs leading-relaxed text-slate-300">
                     {selectedBiome.description}
                   </p>
+                  {mode === 'jungle_expedition' && (
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2 text-[11px]">
+                      <span className="font-semibold text-amber-300">
+                        Goal: {getExpeditionGoalMeta(biomeId, isDailyMode ? daily.seed : 0).title}
+                      </span>
+                      <span className="text-sky-300 tabular-nums">
+                        Best: {prog.bestByBiome[biomeId]?.bestScore ?? 0} pts ·{' '}
+                        {prog.bestByBiome[biomeId]?.bestDistanceMeters ?? 0}m
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -1101,13 +1378,18 @@ export function GamePage({
               <div>
                 <div className="text-sm font-bold text-white">
                   {isDailyMode ? `${t.dailyExpedition}: ` : ''}
-                  {MODE_LABELS[mode]} · {lang === 'ur' ? selectedChar.nameUr : selectedChar.name} (
-                  {equippedSkin.name}) in {lang === 'ur' ? selectedBiome.nameUr : selectedBiome.name}
+                  {MODE_LABELS[mode]} ·{' '}
+                  {mode === 'jungle_expedition'
+                    ? VEHICLES[vehicleId].name
+                    : `${lang === 'ur' ? selectedChar.nameUr : selectedChar.name} (${equippedSkin.name})`}{' '}
+                  in {lang === 'ur' ? selectedBiome.nameUr : selectedBiome.name}
                 </div>
                 <div className="mt-0.5 text-xs text-emerald-200/80">
                   {isDailyMode
                     ? daily.goalText
-                    : '1–2 minute rounds · New missions each round · Shared Supabase Hall of Rangers.'}
+                    : mode === 'jungle_expedition'
+                      ? '3–5 min winding trail · Dodge hazards & poacher trucks · Snap wildlife for stars & upgrades.'
+                      : '1–2 minute rounds · New missions each round · Shared Supabase Hall of Rangers.'}
                 </div>
               </div>
               <button
@@ -1162,237 +1444,366 @@ export function GamePage({
       {snap && (
         <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3 sm:p-4">
           <div className="flex items-start justify-between gap-2">
-            {/* Top-Left: Vitals, Growth Stage & Conservation */}
-            <div className="w-56 rounded-xl border border-white/15 bg-slate-950/85 p-3 text-slate-100 shadow-lg sm:w-64">
-              <div className="flex items-center justify-between gap-2">
-                <span className="truncate text-xs font-bold text-emerald-300">
-                  Rd {snap.round} · {lang === 'ur' ? BIOMES[snap.biomeId].nameUr : BIOMES[snap.biomeId].name}
-                </span>
-                <span className="text-xs font-bold text-amber-300 tabular-nums">
-                  {snap.score} pts
-                </span>
-              </div>
-              <div className="mt-0.5 flex items-center justify-between text-[11px] text-slate-300">
-                <span className="truncate">
-                  {lang === 'ur' ? activeChar.nameUr : activeChar.name}
-                  {snap.animalId !== 'ranger' && (
-                    <span className="ml-1.5 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300 uppercase">
-                      {snap.growthStage === 'cub'
-                        ? t.growthCub
-                        : snap.growthStage === 'juvenile'
-                          ? t.growthJuvenile
-                          : t.growthAdult}
-                    </span>
-                  )}
-                </span>
-                <span
-                  className={`font-bold tabular-nums ${
-                    snap.roundTimeLeftSec <= 20 ? 'text-amber-300' : 'text-sky-300'
-                  }`}
-                >
-                  {formatDuration(snap.roundTimeLeftSec)} left
-                </span>
-              </div>
-
-              {/* Cub -> Juvenile -> Adult Growth Bar */}
-              {snap.animalId !== 'ranger' && (
-                <div className="mt-1.5">
-                  <div className="flex items-center justify-between text-[9px] text-slate-400">
-                    <span>
-                      {snap.growthStage === 'adult'
-                        ? 'Adult Mastery (100%)'
-                        : snap.growthStage === 'cub'
-                          ? 'Growth: Cub -> Juvenile'
-                          : 'Growth: Juvenile -> Adult'}
-                    </span>
-                    <span className="tabular-nums text-emerald-300">
-                      {Math.round(snap.growthProgress * 100)}%
+            {/* Top-Left: Vitals, Vehicle & Goal Card */}
+            {snap.mode === 'jungle_expedition' ? (
+              <div className="w-44 rounded-xl border border-white/15 bg-slate-950/85 p-2 text-slate-100 shadow-lg sm:w-68 sm:p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-xs font-bold text-emerald-300">
+                    {lang === 'ur' ? BIOMES[snap.biomeId].nameUr : BIOMES[snap.biomeId].name}
+                  </span>
+                  <div className="flex items-center gap-1.5 tabular-nums">
+                    {snap.xCount > 1 && (
+                      <span className="rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
+                        {snap.xCount}×
+                      </span>
+                    )}
+                    <span className="text-xs font-bold text-amber-300">
+                      {snap.score} pts
                     </span>
                   </div>
-                  <div className="mt-0.5 h-1 overflow-hidden rounded-full bg-slate-800">
+                </div>
+
+                <div className="mt-0.5 flex items-center justify-between text-[11px] text-slate-300 tabular-nums">
+                  <span className="truncate">
+                    Lv {snap.round} · {snap.difficultyTier} · {VEHICLES[snap.vehicleId].name}
+                  </span>
+                  <span className="font-semibold text-sky-300">
+                    {formatDuration(snap.elapsedSec)}
+                  </span>
+                </div>
+
+                {snap.xCount > 1 && (
+                  <div className="mt-1 h-1 overflow-hidden rounded-full bg-slate-800">
                     <div
-                      className="h-full bg-emerald-400"
-                      style={{ width: `${Math.round(snap.growthProgress * 100)}%` }}
+                      className="h-full bg-amber-400"
+                      style={{ width: `${Math.min(100, Math.round((snap.xCountTimer / 6.8) * 100))}%` }}
+                    />
+                  </div>
+                )}
+
+                <div className="mt-2 space-y-1.5 text-[11px] tabular-nums">
+                  <StatBar
+                    label="Hull"
+                    value={Math.round((snap.vehicleHealth / Math.max(1, snap.maxVehicleHealth)) * 100)}
+                    color="bg-emerald-400"
+                    icon={<Shield className="h-3 w-3" />}
+                  />
+                  <StatBar
+                    label="Fuel"
+                    value={Math.round((snap.fuel / Math.max(1, snap.maxFuel)) * 100)}
+                    color="bg-amber-400"
+                    icon={<Fuel className="h-3 w-3" />}
+                  />
+                </div>
+
+                {/* Distance Bar */}
+                <div className="mt-2">
+                  <div className="flex items-center justify-between text-[10px] text-slate-300 tabular-nums">
+                    <span>
+                      Track ({snap.checkpointsPassed}/{snap.checkpointsTotal} Gates)
+                    </span>
+                    <span className="font-bold text-sky-300">
+                      {snap.distanceMeters}/{snap.trailLengthMeters}m
+                    </span>
+                  </div>
+                  <div className="mt-0.5 h-1.5 overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className="h-full bg-sky-400"
+                      style={{
+                        width: `${Math.min(100, Math.round((snap.distanceMeters / Math.max(1, snap.trailLengthMeters)) * 100))}%`,
+                      }}
                     />
                   </div>
                 </div>
-              )}
 
-              {/* Active 1-2 Min Round Mission */}
-              <div className="mt-2 rounded-lg border border-amber-400/25 bg-amber-950/25 px-2.5 py-1.5">
-                <div className="flex items-center justify-between gap-2 text-[10px]">
-                  <span className="truncate font-bold text-amber-300">
-                    {snap.roundMissionTitle}
-                  </span>
-                  <span className="shrink-0 font-semibold text-emerald-300 tabular-nums">
-                    {snap.roundMissionProgress}
-                  </span>
+                {/* Expedition Goal */}
+                <div
+                  className={`mt-2 rounded-lg border px-2.5 py-1.5 text-[10px] ${
+                    snap.expeditionGoalDone
+                      ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
+                      : 'border-amber-400/35 bg-amber-500/10 text-amber-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1 font-bold">
+                    <span className="truncate">
+                      {snap.expeditionGoalDone ? '✓ ' : '★ '}
+                      {snap.expeditionGoalTitle}
+                    </span>
+                    <span className="shrink-0 tabular-nums">{snap.expeditionGoalProgress}</span>
+                  </div>
                 </div>
-                <p className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-slate-300">
-                  {snap.roundMissionText}
-                </p>
+
+                <div className="mt-2 grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowFieldGuide(true)}
+                    className="pointer-events-auto flex items-center justify-center gap-1 rounded-lg border border-sky-400/30 bg-sky-500/15 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                  >
+                    <BookOpen className="h-3.5 w-3.5" />
+                    Guide ({snap.photographedSpecies.length}/8)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAlbum(true)}
+                    className="pointer-events-auto flex items-center justify-center gap-1 rounded-lg border border-amber-400/30 bg-amber-500/15 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    Shots ({runPhotos.length})
+                  </button>
+                </div>
               </div>
-
-              {/* Conservation Meter Line */}
-              <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-300">
-                <span className="inline-flex items-center gap-1">
-                  <ShieldCheck className="h-3 w-3 text-emerald-300" />
-                  {t.conservationMeter}: {snap.conservationScore}%
-                </span>
-                <span className="text-sky-300">{snap.speciesCount} sp.</span>
-              </div>
-
-              {snap.mode === 'wild_life' && (
-                <div className="mt-2 space-y-1.5 text-[11px] tabular-nums">
-                  <StatBar label="HP" value={snap.health} color="bg-emerald-400" />
-                  <StatBar label="Food" value={snap.food} color="bg-amber-400" icon={<Utensils className="h-3 w-3" />} />
-                  <StatBar label="Water" value={snap.water} color="bg-sky-400" icon={<Droplets className="h-3 w-3" />} />
-                  <StatBar label="Energy" value={snap.energy} color="bg-violet-400" icon={<Zap className="h-3 w-3" />} />
-                  {snap.animalId === 'indus_dolphin' && (
-                    <StatBar label="Oxygen" value={snap.oxygen} color="bg-cyan-300" icon={<Wind className="h-3 w-3" />} />
-                  )}
-                  <div className="flex items-center justify-between pt-0.5 text-[11px] text-slate-300">
-                    <span className="inline-flex items-center gap-1">
-                      <Flame className="h-3 w-3 text-amber-300" />
-                      {snap.temperatureC}°C · +{snap.xpEarned} XP
-                    </span>
-                    <span className="font-semibold text-emerald-300">
-                      Orbs {snap.orbsCollected}/{snap.orbsTarget}
-                    </span>
-                  </div>
+            ) : (
+              <div className="w-56 rounded-xl border border-white/15 bg-slate-950/85 p-3 text-slate-100 shadow-lg sm:w-64">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-xs font-bold text-emerald-300">
+                    Lv {snap.round} · {snap.difficultyTier} · {lang === 'ur' ? BIOMES[snap.biomeId].nameUr : BIOMES[snap.biomeId].name}
+                  </span>
+                  <span className="text-xs font-bold text-amber-300 tabular-nums">
+                    {snap.score} pts
+                  </span>
                 </div>
-              )}
-
-              {snap.mode === 'ranger_patrol' && (
-                <div className="mt-2 space-y-1 text-xs tabular-nums">
-                  <div className="flex justify-between">
-                    <span className="text-slate-300">Poachers Arrested</span>
-                    <span className="font-bold text-amber-300">
-                      {snap.poachersArrested}/{snap.poachersTotal}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-300">Animals Rescued</span>
-                    <span className="font-bold text-emerald-300">
-                      {snap.animalsRescued}/{snap.animalsTrappedTotal}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-300">Snares Cleared</span>
-                    <span className="font-bold text-sky-300">
-                      {snap.snaresCleared}/{snap.snaresTotal}
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {snap.mode === 'photo_safari' && (
-                <div className="mt-2 space-y-1.5 text-xs tabular-nums">
-                  <div className="flex justify-between">
-                    <span className="text-slate-300">Species Logged</span>
-                    <span className="font-bold text-sky-300">
-                      {snap.photosTaken}/{snap.photosTarget}
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-[11px]">
-                    <span className="text-slate-400">S-Rank / Rare+</span>
-                    <span className="font-semibold text-amber-300">
-                      {snap.sRankCount} S · {snap.rareShotsCount} Rare+
-                    </span>
-                  </div>
-                  <div
-                    className={`rounded-lg border px-2.5 py-1.5 text-[10px] ${
-                      snap.safariChallengeDone
-                        ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
-                        : 'border-amber-400/35 bg-amber-500/10 text-amber-200'
+                <div className="mt-0.5 flex items-center justify-between text-[11px] text-slate-300">
+                  <span className="truncate">
+                    {lang === 'ur' ? activeChar.nameUr : activeChar.name}
+                    {snap.animalId !== 'ranger' && (
+                      <span className="ml-1.5 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300 uppercase">
+                        {snap.growthStage === 'cub'
+                          ? t.growthCub
+                          : snap.growthStage === 'juvenile'
+                            ? t.growthJuvenile
+                            : t.growthAdult}
+                      </span>
+                    )}
+                  </span>
+                  <span
+                    className={`font-bold tabular-nums ${
+                      snap.roundTimeLeftSec <= 20 ? 'text-amber-300' : 'text-sky-300'
                     }`}
                   >
-                    <div className="flex items-center justify-between font-bold">
+                    {formatDuration(snap.roundTimeLeftSec)} left
+                  </span>
+                </div>
+
+                {/* Cub -> Juvenile -> Adult Growth Bar */}
+                {snap.animalId !== 'ranger' && (
+                  <div className="mt-1.5">
+                    <div className="flex items-center justify-between text-[9px] text-slate-400">
                       <span>
-                        {snap.safariChallengeDone ? '✓ ' : '★ '}
-                        {snap.safariChallengeTitle}
+                        {snap.growthStage === 'adult'
+                          ? 'Adult Mastery (100%)'
+                          : snap.growthStage === 'cub'
+                            ? 'Growth: Cub -> Juvenile'
+                            : 'Growth: Juvenile -> Adult'}
                       </span>
-                      <span>
-                        {snap.safariChallengeDone
-                          ? `+${snap.safariChallengeBonus}`
-                          : snap.safariChallengeProgress}
+                      <span className="tabular-nums text-emerald-300">
+                        {Math.round(snap.growthProgress * 100)}%
                       </span>
                     </div>
-                    <p className="mt-0.5 text-[10px] leading-snug text-slate-300">
-                      {snap.safariChallengeText}
-                    </p>
+                    <div className="mt-0.5 h-1 overflow-hidden rounded-full bg-slate-800">
+                      <div
+                        className="h-full bg-emerald-400"
+                        style={{ width: `${Math.round(snap.growthProgress * 100)}%` }}
+                      />
+                    </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setShowFieldGuide(true)}
-                      className="pointer-events-auto flex items-center justify-center gap-1 rounded-lg border border-sky-400/30 bg-sky-500/15 py-1.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
-                    >
-                      <BookOpen className="h-3.5 w-3.5" />
-                      Guide
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowAlbum(true)}
-                      className="pointer-events-auto flex items-center justify-center gap-1 rounded-lg border border-amber-400/30 bg-amber-500/15 py-1.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25"
-                    >
-                      <Camera className="h-3.5 w-3.5" />
-                      Album ({savedPhotos.length})
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
+                )}
 
-            {/* Top-Center: Guide Arrow + Migration + Danger / Prey Telegraphs */}
-            <div className="hidden flex-col items-center gap-1.5 sm:flex">
-              <div className="flex items-center gap-2.5 rounded-xl border border-white/15 bg-slate-950/85 px-3.5 py-2 shadow-lg">
-                <div
-                  className="flex h-7 w-7 items-center justify-center rounded-full border border-emerald-400/40 bg-emerald-500/15 text-emerald-300"
-                  style={{ transform: `rotate(${-relativeArrowDeg}deg)` }}
-                >
-                  <Navigation className="h-4 w-4 fill-current" />
-                </div>
-                <div className="text-xs">
-                  <div className="font-semibold text-white">{snap.guideTargetLabel}</div>
-                  <div className="text-[11px] text-slate-400 tabular-nums">
-                    {snap.guideDistance}m · {snap.isDiving ? 'Deep Dive' : snap.isAirborne ? 'Airborne' : snap.isSwimming ? 'Swimming' : snap.playerGait}
+                {/* Active 1-2 Min Round Mission */}
+                <div className="mt-2 rounded-lg border border-amber-400/25 bg-amber-950/25 px-2.5 py-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <span className="truncate font-bold text-amber-300">
+                      {snap.roundMissionTitle}
+                    </span>
+                    <span className="shrink-0 font-semibold text-emerald-300 tabular-nums">
+                      {snap.roundMissionProgress}
+                    </span>
                   </div>
+                  <p className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-slate-300">
+                    {snap.roundMissionText}
+                  </p>
                 </div>
+
+                {/* Conservation Meter Line */}
+                <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-300">
+                  <span className="inline-flex items-center gap-1">
+                    <ShieldCheck className="h-3 w-3 text-emerald-300" />
+                    {t.conservationMeter}: {snap.conservationScore}%
+                  </span>
+                  <span className="text-sky-300">{snap.speciesCount} sp.</span>
+                </div>
+
+                {snap.mode === 'wild_life' && (
+                  <div className="mt-2 space-y-1.5 text-[11px] tabular-nums">
+                    <StatBar label="HP" value={snap.health} color="bg-emerald-400" />
+                    <StatBar label="Food" value={snap.food} color="bg-amber-400" icon={<Utensils className="h-3 w-3" />} />
+                    <StatBar label="Water" value={snap.water} color="bg-sky-400" icon={<Droplets className="h-3 w-3" />} />
+                    <StatBar label="Energy" value={snap.energy} color="bg-violet-400" icon={<Zap className="h-3 w-3" />} />
+                    {snap.animalId === 'indus_dolphin' && (
+                      <StatBar label="Oxygen" value={snap.oxygen} color="bg-cyan-300" icon={<Wind className="h-3 w-3" />} />
+                    )}
+                    <div className="flex items-center justify-between pt-0.5 text-[11px] text-slate-300">
+                      <span className="inline-flex items-center gap-1">
+                        <Flame className="h-3 w-3 text-amber-300" />
+                        {snap.temperatureC}°C · +{snap.xpEarned} XP
+                      </span>
+                      <span className="font-semibold text-emerald-300">
+                        Orbs {snap.orbsCollected}/{snap.orbsTarget}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {snap.mode === 'ranger_patrol' && (
+                  <div className="mt-2 space-y-1 text-xs tabular-nums">
+                    <div className="flex justify-between">
+                      <span className="text-slate-300">Poachers Arrested</span>
+                      <span className="font-bold text-amber-300">
+                        {snap.poachersArrested}/{snap.poachersTotal}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-300">Animals Rescued</span>
+                      <span className="font-bold text-emerald-300">
+                        {snap.animalsRescued}/{snap.animalsTrappedTotal}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-300">Snares Cleared</span>
+                      <span className="font-bold text-sky-300">
+                        {snap.snaresCleared}/{snap.snaresTotal}
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
+            )}
 
-              <div className="rounded-lg border border-white/10 bg-slate-950/80 px-2.5 py-0.5 text-[10px] text-slate-300">
-                {snap.migrationLabel}
+            {/* Top-Center: Speed Gauge & Hazard Alerts (Jungle Expedition) OR Guide Arrow */}
+            {snap.mode === 'jungle_expedition' ? (
+              <div className="flex flex-col items-center gap-1.5">
+                <div className="flex items-center gap-2 rounded-xl border border-white/15 bg-slate-950/85 px-3.5 py-2 shadow-lg tabular-nums">
+                  <Gauge className="h-4 w-4 text-emerald-300" />
+                  <div className="text-xs font-bold text-white">{snap.speedKmh} km/h</div>
+                  <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-300">
+                    {snap.xCount}× SCORE
+                  </span>
+                  {snap.boostActive && (
+                    <span className="rounded bg-sky-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
+                      TURBO
+                    </span>
+                  )}
+                  {snap.isAirborne && (
+                    <span className="rounded bg-emerald-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
+                      AIRBORNE
+                    </span>
+                  )}
+                  {snap.crashActive && (
+                    <span className="rounded bg-rose-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white">
+                      {snap.ragdollActive ? 'FLIPPED!' : 'CRASH!'}
+                    </span>
+                  )}
+                  {snap.headlightsOn && (
+                    <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                      LIGHTS
+                    </span>
+                  )}
+                  {snap.inMud && (
+                    <span className="rounded bg-amber-700/40 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                      MUD
+                    </span>
+                  )}
+                  {snap.onBridge && (
+                    <span className="rounded bg-sky-500/25 px-1.5 py-0.5 text-[10px] font-bold text-sky-200">
+                      BRIDGE
+                    </span>
+                  )}
+                </div>
+
+                {snap.nextHazardLabel && (
+                  <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/55 bg-amber-950/90 px-3 py-1 text-xs font-bold text-amber-200 tabular-nums">
+                    <AlertTriangle className="h-3.5 w-3.5 text-amber-300" />
+                    <span>
+                      {snap.nextHazardLabel} · {snap.nextHazardDistance}m
+                    </span>
+                  </div>
+                )}
+
+                {snap.activeEventLabel && (
+                  <div className="rounded-lg border border-rose-400/50 bg-rose-950/90 px-3 py-1 text-xs font-semibold text-rose-200">
+                    {snap.activeEventLabel}
+                  </div>
+                )}
+
+                {snap.dangerWarning && (
+                  <div className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/50 bg-rose-950/90 px-3 py-1 text-xs font-semibold text-rose-200">
+                    <AlertTriangle className="h-3.5 w-3.5 text-rose-300" />
+                    {snap.dangerWarning}
+                  </div>
+                )}
               </div>
-
-              {coopEnabled && (
-                <div className="rounded-lg border border-sky-400/35 bg-sky-950/85 px-3 py-0.5 text-[10px] font-semibold text-sky-200">
-                  Squad {coopRoomCode} · {coopPeers.length} Teammate(s) ({coopTransport})
+            ) : (
+              <div className="hidden flex-col items-center gap-1.5 sm:flex">
+                <div className="flex items-center gap-2.5 rounded-xl border border-white/15 bg-slate-950/85 px-3.5 py-2 shadow-lg">
+                  <div
+                    className="flex h-7 w-7 items-center justify-center rounded-full border border-emerald-400/40 bg-emerald-500/15 text-emerald-300"
+                    style={{ transform: `rotate(${-relativeArrowDeg}deg)` }}
+                  >
+                    <Navigation className="h-4 w-4 fill-current" />
+                  </div>
+                  <div className="text-xs">
+                    <div className="font-semibold text-white">{snap.guideTargetLabel}</div>
+                    <div className="text-[11px] text-slate-400 tabular-nums">
+                      {snap.guideDistance}m · {snap.isDiving ? 'Deep Dive' : snap.isAirborne ? 'Airborne' : snap.isSwimming ? 'Swimming' : snap.playerGait}
+                    </div>
+                  </div>
                 </div>
-              )}
 
-              {coopToast && (
-                <div className="rounded-lg border border-emerald-400/45 bg-emerald-950/90 px-3 py-1 text-xs font-semibold text-emerald-200">
-                  {coopToast}
+                <div className="rounded-lg border border-white/10 bg-slate-950/80 px-2.5 py-0.5 text-[10px] text-slate-300">
+                  {snap.migrationLabel}
                 </div>
-              )}
 
-              {snap.dangerWarning && (
-                <div className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/50 bg-rose-950/90 px-3 py-1 text-xs font-semibold text-rose-200">
-                  <AlertTriangle className="h-3.5 w-3.5 text-rose-300" />
-                  {snap.dangerWarning}
-                </div>
-              )}
+                {coopEnabled && (
+                  <div className="rounded-lg border border-sky-400/35 bg-sky-950/85 px-3 py-0.5 text-[10px] font-semibold text-sky-200">
+                    Squad {coopRoomCode} · {coopPeers.length} Teammate(s) ({coopTransport})
+                  </div>
+                )}
 
-              {snap.spottedPreyName && snap.animalId === 'snow_leopard' && (
-                <div className="rounded-lg border border-amber-400/45 bg-amber-950/85 px-3 py-1 text-xs font-semibold text-amber-200">
-                  Prey Spotted: {snap.spottedPreyName} — Space to Pounce!
-                </div>
-              )}
-            </div>
+                {coopToast && (
+                  <div className="rounded-lg border border-emerald-400/45 bg-emerald-950/90 px-3 py-1 text-xs font-semibold text-emerald-200">
+                    {coopToast}
+                  </div>
+                )}
+
+                {snap.dangerWarning && (
+                  <div className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/50 bg-rose-950/90 px-3 py-1 text-xs font-semibold text-rose-200">
+                    <AlertTriangle className="h-3.5 w-3.5 text-rose-300" />
+                    {snap.dangerWarning}
+                  </div>
+                )}
+
+                {snap.spottedPreyName && snap.animalId === 'snow_leopard' && (
+                  <div className="rounded-lg border border-amber-400/45 bg-amber-950/85 px-3 py-1 text-xs font-semibold text-amber-200">
+                    Prey Spotted: {snap.spottedPreyName} — Space to Pounce!
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Top-Right: Action Controls */}
             <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowTouchPad((prev) => !prev)}
+                title={showTouchPad ? 'Hide On-Screen Controls' : 'Show On-Screen Controls'}
+                className={`flex h-9 items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold ${
+                  showTouchPad
+                    ? 'border-emerald-400/55 bg-emerald-500/20 text-emerald-200'
+                    : 'border-white/15 bg-slate-950/85 text-slate-200 hover:border-emerald-400/40'
+                }`}
+              >
+                <Gamepad2 className="h-4 w-4" />
+                <span className="hidden sm:inline">Controls</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setLang(lang === 'en' ? 'ur' : 'en')}
@@ -1521,17 +1932,19 @@ export function GamePage({
               </div>
             )}
 
-          {/* Photo Safari OR Ranger Field Camera Viewfinder */}
-          {(snap.mode === 'photo_safari' ||
+          {/* Jungle Expedition OR Ranger Field Camera Viewfinder */}
+          {(snap.mode === 'jungle_expedition' ||
             (snap.mode === 'ranger_patrol' && snap.equippedTool === 'camera')) &&
             snap.phase === 'playing' && (
               <div className="pointer-events-none mx-auto flex w-80 flex-col items-center sm:w-96">
                 <div
                   className={`relative h-44 w-full rounded-xl border-2 border-dashed ${
                     snap.photoTarget
-                      ? snap.photoTarget.qualityGrade === 'S'
-                        ? 'border-amber-300/85'
-                        : 'border-emerald-300/80'
+                      ? snap.photoTarget.isGolden
+                        ? 'border-amber-300'
+                        : snap.photoTarget.qualityGrade === 'S'
+                          ? 'border-amber-300/85'
+                          : 'border-emerald-300/80'
                       : 'border-white/35'
                   }`}
                 >
@@ -1547,7 +1960,7 @@ export function GamePage({
                         ? 'RANGER DSLR · EVIDENCE & WILDLIFE'
                         : snap.telephotoZoomed
                           ? '2.2× TELEPHOTO LENS'
-                          : '1.0× SAFARI LENS'}
+                          : '1.0× EXPEDITION LENS'}
                     </span>
                     <div className="flex items-center gap-1">
                       {snap.photoCombo > 1 && (
@@ -1574,6 +1987,11 @@ export function GamePage({
                           >
                             {snap.photoTarget.rarityLabel}
                           </span>
+                          {snap.photoTarget.isGolden && (
+                            <span className="rounded bg-amber-300 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
+                              GOLDEN 2.2×
+                            </span>
+                          )}
                           <span
                             className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold ${
                               snap.photoTarget.qualityGrade === 'S'
@@ -1597,8 +2015,15 @@ export function GamePage({
                           {snap.photoTarget.scoreBreakdownText}
                         </div>
 
-                        {(snap.photoTarget.actionTag || snap.photoTarget.isSpeciesOfDay) && (
+                        {(snap.photoTarget.actionTag ||
+                          snap.photoTarget.isSpeciesOfDay ||
+                          snap.photoTarget.speedBonus) && (
                           <div className="mt-1 flex flex-wrap justify-center gap-1 text-[10px] font-bold">
+                            {snap.photoTarget.speedBonus && (
+                              <span className="rounded bg-sky-500/25 px-1.5 py-0.5 text-sky-200">
+                                HIGH-SPEED +35%
+                              </span>
+                            )}
                             {snap.photoTarget.isSpeciesOfDay && (
                               <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-amber-300">
                                 ★ SPECIES OF THE DAY 2×
@@ -1627,9 +2052,11 @@ export function GamePage({
                           >
                             <Camera className="h-3.5 w-3.5" />
                             <span>
-                              {snap.photoTarget.alreadyPhotographed
-                                ? 'Snap Action Shot [Space]'
-                                : 'SNAP NOW [Space]'}
+                              {snap.mode === 'jungle_expedition'
+                                ? 'Snap Now'
+                                : snap.photoTarget.alreadyPhotographed
+                                  ? 'Snap Action Shot [Space]'
+                                  : 'SNAP NOW [Space]'}
                             </span>
                           </button>
                         </div>
@@ -1638,8 +2065,9 @@ export function GamePage({
                   ) : (
                     <div className="flex h-[calc(100%-26px)] flex-col items-center justify-center gap-1.5 px-4 text-center">
                       <div className="rounded-lg bg-slate-950/75 px-3 py-1.5 text-[11px] text-slate-200">
-                        Aim at wildlife (follow top arrow) · Hold steady OR press{' '}
-                        <span className="font-bold text-sky-300">Space</span> to Snap!
+                        {snap.mode === 'jungle_expedition'
+                          ? 'Keep wildlife in frame ~1s for auto-photo (Faster speed = higher score!)'
+                          : 'Aim at wildlife · Hold steady OR press Space to Snap!'}
                       </div>
                     </div>
                   )}
@@ -1739,9 +2167,27 @@ export function GamePage({
               </div>
             )}
 
-            {/* PHOTO SAFARI INTERACTIVE CONTROLS BAR */}
-            {snap.mode === 'photo_safari' && (
+            {/* JUNGLE EXPEDITION VEHICLE CONTROLS BAR */}
+            {snap.mode === 'jungle_expedition' && !showTouchPad && (
               <div className="pointer-events-auto hidden items-center gap-2 rounded-2xl border border-sky-400/30 bg-slate-950/90 px-3.5 py-2 shadow-xl md:flex">
+                <button
+                  type="button"
+                  onClick={() => sceneRef.current?.triggerVehicleJump()}
+                  disabled={snap.vehicleJumpCooldown > 0}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold tabular-nums ${
+                    snap.vehicleJumpCooldown > 0
+                      ? 'border border-white/10 bg-slate-900 text-slate-400'
+                      : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                  }`}
+                >
+                  <ChevronUp className="h-4 w-4" />
+                  <span>
+                    {snap.vehicleJumpCooldown > 0
+                      ? `Jump ${snap.vehicleJumpCooldown.toFixed(1)}s`
+                      : 'Jump'}
+                  </span>
+                  <span className="rounded bg-slate-950/20 px-1.5 py-0.5 text-[10px]">J</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => sceneRef.current?.triggerAction()}
@@ -1749,7 +2195,6 @@ export function GamePage({
                 >
                   <Camera className="h-4 w-4" />
                   <span>Snap Photo</span>
-                  <span className="rounded bg-slate-950/20 px-1.5 py-0.5 text-[10px]">Space</span>
                 </button>
                 <button
                   type="button"
@@ -1761,7 +2206,7 @@ export function GamePage({
                   }`}
                 >
                   <ZoomIn className="h-3.5 w-3.5" />
-                  <span>{snap.telephotoZoomed ? '2.2× Telephoto ON' : 'Telephoto Zoom'}</span>
+                  <span>{snap.telephotoZoomed ? '2.2× Zoom ON' : '2.2× Zoom'}</span>
                   <span className="rounded bg-slate-950 px-1.5 py-0.5 text-[10px]">F</span>
                 </button>
                 <button
@@ -1770,11 +2215,11 @@ export function GamePage({
                   className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:border-amber-400/40"
                 >
                   <Volume2 className="h-3.5 w-3.5" />
-                  <span>Call Wildlife (Pose!)</span>
+                  <span>Horn / Clear Path</span>
                   <span className="rounded bg-slate-950 px-1.5 py-0.5 text-[10px]">E</span>
                 </button>
                 <span className="pl-1 text-[11px] text-slate-300">
-                  Saves 3D Album · Boosts Conservation %
+                  WASD Drive · J Jump · Space Brake · Esc Pause
                 </span>
               </div>
             )}
@@ -1838,12 +2283,16 @@ export function GamePage({
 
       {snap && snap.phase === 'playing' && (
         <TouchControls
+          visible={showTouchPad}
           mode={snap.mode}
           animalId={snap.animalId}
           isDiving={snap.isDiving}
           equippedTool={snap.equippedTool}
           telephotoZoomed={snap.telephotoZoomed}
+          jumpCooldown={snap.vehicleJumpCooldown}
           onMove={(mx, mz, sp) => sceneRef.current?.setTouchControls(mx, mz, sp)}
+          onBrake={(b) => sceneRef.current?.setVehicleBrake(b)}
+          onJump={() => sceneRef.current?.triggerVehicleJump()}
           onPrimary={() => sceneRef.current?.triggerAction()}
           onSecondary={() => sceneRef.current?.triggerSecondaryAction()}
           onCall={handleCall}
@@ -1862,7 +2311,11 @@ export function GamePage({
                   {MODE_LABELS[snap.mode]} · {BIOMES[snap.biomeId].name}
                 </div>
                 <h2 className="text-xl font-bold text-white">
-                  {lang === 'ur' ? activeChar.nameUr : activeChar.name}
+                  {snap.mode === 'jungle_expedition'
+                    ? VEHICLES[snap.vehicleId].name
+                    : lang === 'ur'
+                      ? activeChar.nameUr
+                      : activeChar.name}
                 </h2>
               </div>
             </div>
@@ -1871,8 +2324,8 @@ export function GamePage({
               {snap.mode === 'wild_life' && activeChar.challengeDesc}
               {snap.mode === 'ranger_patrol' &&
                 `Patrol ${BIOMES[snap.biomeId].name} with your 3-slot Ranger Toolkit! Switch between Binoculars (1) to scout threats at range, Camera (2) to snap wildlife & poacher evidence, and Tranq Dart (3) to sedate poachers before arresting them up close.`}
-              {snap.mode === 'photo_safari' &&
-                `Explore ${BIOMES[snap.biomeId].name} as a National Wildlife Photographer—predators won't attack you. Every photo raises the biome's Conservation Meter (+6% to +10%), unlocks Field Guide facts, saves real 3D JPEGs to your Album, and earns S-Rank action & 2× Species of the Day bonuses!`}
+              {snap.mode === 'jungle_expedition' &&
+                `Race ${BIOMES[snap.biomeId].name}'s fixed ${snap.trailLengthMeters}m expedition track! Goal: ${snap.expeditionGoalTitle}. Jump (J) over log hurdles & boulder barriers, grab Fuel & Repair pickups, and hold wildlife in frame (~1s) for automatic shots.`}
             </p>
 
             <div className="mt-3 space-y-1.5 rounded-xl border border-white/10 bg-slate-950/70 p-3 text-xs">
@@ -1887,15 +2340,15 @@ export function GamePage({
                     <span className="text-slate-300">Sprint-jump across ridges &amp; rivers; approach cages &amp; snares to clear.</span>
                   </div>
                 </>
-              ) : snap.mode === 'photo_safari' ? (
+              ) : snap.mode === 'jungle_expedition' ? (
                 <>
                   <div>
-                    <span className="font-semibold text-sky-300">Snap Photo (Space / Click or Hold Steady):</span>{' '}
-                    <span className="text-slate-300">Aim at wildlife to lock reticle, then hit Space/Snap—action poses &amp; close-ups score S-Rank!</span>
+                    <span className="font-semibold text-sky-300">WASD / Arrows Drive · J Jump · Space Brake:</span>{' '}
+                    <span className="text-slate-300">Hop logs &amp; boulders cleanly, or risk fast speed for bonus photo points.</span>
                   </div>
                   <div>
-                    <span className="font-semibold text-amber-300">2.2× Telephoto (F) &amp; Wildlife Call (E):</span>{' '}
-                    <span className="text-slate-300">Zoom in on shy mountain wildlife or press E to make nearby animals pause &amp; face your camera.</span>
+                    <span className="font-semibold text-amber-300">2.2× Zoom (F), Horn (E) &amp; Mobile Controls:</span>{' '}
+                    <span className="text-slate-300">Toggle on-screen touch/mouse buttons anytime via the top-right Controls icon.</span>
                   </div>
                 </>
               ) : (
@@ -1994,47 +2447,75 @@ export function GamePage({
       {/* Round Complete / Victory Modal with Conservation Meter Ending */}
       {snap && snap.phase === 'victory' && ending && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-amber-400/45 bg-slate-900 p-6 text-center shadow-2xl">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-amber-400/45 bg-slate-900 p-6 text-center shadow-2xl">
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-300">
               <Trophy className="h-6 w-6" />
             </div>
             <h2 className="mt-3 text-2xl font-bold text-white">
-              Rd {snap.round} · {t.roundComplete}
+              {snap.mode === 'jungle_expedition'
+                ? 'Expedition Complete!'
+                : `Rd ${snap.round} · ${t.roundComplete}`}
             </h2>
-            <p className="mt-1 text-xs text-emerald-300">
-              {playerName} · {snap.score} pts · +{snap.xpEarned + 120} XP ·{' '}
+            {snap.mode === 'jungle_expedition' && (
+              <div className="mt-2 flex items-center justify-center gap-1.5">
+                {[1, 2, 3].map((starIdx) => (
+                  <Star
+                    key={starIdx}
+                    className={`h-6 w-6 ${
+                      starIdx <= snap.starsEarned
+                        ? 'fill-amber-300 text-amber-300'
+                        : 'text-slate-600'
+                    }`}
+                  />
+                ))}
+              </div>
+            )}
+            <p className="mt-1 text-xs text-emerald-300 tabular-nums">
+              {playerName} · {snap.score} pts · +{snap.xpEarned + 120} XP
+              {snap.mode === 'jungle_expedition' ? ` · +${snap.coinsEarned} Coins` : ''} ·{' '}
               {formatDuration(snap.elapsedSec)}
             </p>
             <p className="mt-2 text-sm text-slate-300">
               {buildRecordSummary({ ...snap, round: snap.round })} in {BIOMES[snap.biomeId].name}.
             </p>
 
-            {snap.mode === 'photo_safari' && (
+            {snap.mode === 'jungle_expedition' && (
               <div className="mt-3 rounded-xl border border-sky-400/35 bg-sky-950/35 p-3 text-left text-xs tabular-nums">
                 <div className="flex items-center justify-between font-bold text-sky-200">
-                  <span>Photo Safari Rarity &amp; Quality Breakdown</span>
-                  <span className="text-amber-300">{snap.score} Total pts → Leaderboard</span>
+                  <span>{VEHICLES[snap.vehicleId].name} Summary</span>
+                  <span className="text-amber-300">{snap.distanceMeters}m Driven</span>
                 </div>
-                <div className="mt-1.5 grid grid-cols-3 gap-2 text-center">
+                <div className="mt-1.5 grid grid-cols-4 gap-2 text-center">
                   <div className="rounded-lg bg-slate-950/70 px-2 py-1">
-                    <div className="text-[10px] text-slate-400">S-Rank Frames</div>
-                    <div className="font-bold text-amber-300">{snap.sRankCount}</div>
+                    <div className="text-[10px] text-slate-400">Photos</div>
+                    <div className="font-bold text-sky-300">{snap.photosTaken}</div>
                   </div>
                   <div className="rounded-lg bg-slate-950/70 px-2 py-1">
-                    <div className="text-[10px] text-slate-400">Rare / Legend</div>
-                    <div className="font-bold text-sky-300">{snap.rareShotsCount}</div>
+                    <div className="text-[10px] text-slate-400">Golden</div>
+                    <div className="font-bold text-amber-300">{snap.goldenPhotosCount}</div>
                   </div>
                   <div className="rounded-lg bg-slate-950/70 px-2 py-1">
-                    <div className="text-[10px] text-slate-400">Field Challenge</div>
+                    <div className="text-[10px] text-slate-400">Best Combo</div>
+                    <div className="font-bold text-emerald-300">{snap.xCountBest}×</div>
+                  </div>
+                  <div className="rounded-lg bg-slate-950/70 px-2 py-1">
+                    <div className="text-[10px] text-slate-400">Goal</div>
                     <div className="font-bold text-emerald-300">
-                      {snap.safariChallengeDone ? `+${snap.safariChallengeBonus} ✓` : 'In Progress'}
+                      {snap.expeditionGoalDone ? 'Done ✓' : snap.expeditionGoalProgress}
                     </div>
                   </div>
                 </div>
-                {snap.bestPhotoLabel && (
-                  <div className="mt-1.5 text-[11px] text-slate-300">
-                    Best Shot: <span className="font-semibold text-white">{snap.bestPhotoLabel}</span> (+
-                    {snap.bestPhotoScore} pts)
+                {runPhotos.length > 0 && (
+                  <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1">
+                    {runPhotos.slice(0, 5).map((ph) => (
+                      <div key={ph.id} className="w-20 shrink-0 overflow-hidden rounded-lg border border-white/15 bg-slate-950">
+                        <img src={ph.dataUrl} alt={ph.speciesName} className="h-12 w-full object-cover" />
+                        <div className="truncate px-1 py-0.5 text-[9px] text-slate-200">
+                          {ph.isGolden ? '★ ' : ''}
+                          {ph.speciesName}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
@@ -2085,38 +2566,65 @@ export function GamePage({
             )}
 
             <div className="mt-4 space-y-2.5">
-              <button
-                type="button"
-                onClick={handleNextRound}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 py-3 text-sm font-bold text-slate-950 hover:bg-emerald-400"
-              >
-                <Play className="h-4 w-4 fill-current" />
-                Next Round (Round {snap.round + 1} · {BIOMES[getNextRoundBiome(snap.biomeId, snap.animalId)].name})
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  simRef.current?.resumeExplore();
-                  if (simRef.current) setSnapshot(simRef.current.getSnapshot());
-                }}
-                className="flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-400/40 bg-emerald-500/15 py-2.5 text-sm font-semibold text-emerald-200 hover:bg-emerald-500/25"
-              >
-                <Compass className="h-4 w-4" />
-                {t.keepExploring}
-              </button>
+              {snap.mode === 'jungle_expedition' ? (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleRestart}
+                    className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 py-3 text-sm font-bold text-slate-950 hover:bg-emerald-400"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                    Run again
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleNextRound}
+                    className="flex items-center justify-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-500/15 py-3 text-sm font-bold text-amber-200 hover:bg-amber-500/25"
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                    Next Level (Lv {snap.round + 1})
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleNextRound}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 py-3 text-sm font-bold text-slate-950 hover:bg-emerald-400"
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                    Next Round (Round {snap.round + 1} · {BIOMES[getNextRoundBiome(snap.biomeId, snap.animalId)].name})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      simRef.current?.resumeExplore();
+                      if (simRef.current) setSnapshot(simRef.current.getSnapshot());
+                    }}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-400/40 bg-emerald-500/15 py-2.5 text-sm font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                  >
+                    <Compass className="h-4 w-4" />
+                    {t.keepExploring}
+                  </button>
+                </>
+              )}
               <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={handleRestart}
-                  className="flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-slate-800 py-2.5 text-xs font-semibold text-white hover:bg-slate-700"
-                >
-                  <RotateCcw className="h-4 w-4" />
-                  Restart Round 1
-                </button>
+                {snap.mode !== 'jungle_expedition' && (
+                  <button
+                    type="button"
+                    onClick={handleRestart}
+                    className="flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-slate-800 py-2.5 text-xs font-semibold text-white hover:bg-slate-700"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                    Restart Round 1
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleBackToSetup}
-                  className="flex items-center justify-center gap-1.5 rounded-xl border border-white/15 py-2.5 text-xs font-semibold text-slate-300 hover:bg-white/5"
+                  className={`flex items-center justify-center gap-1.5 rounded-xl border border-white/15 py-2.5 text-xs font-semibold text-slate-300 hover:bg-white/5 ${
+                    snap.mode === 'jungle_expedition' ? 'col-span-2' : ''
+                  }`}
                 >
                   <ArrowLeft className="h-4 w-4" />
                   {t.habitatPicker}
@@ -2138,13 +2646,42 @@ export function GamePage({
       {/* Game Over Modal */}
       {snap && snap.phase === 'gameover' && ending && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/80 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-rose-400/40 bg-slate-900 p-6 text-center shadow-2xl">
-            <h2 className="text-2xl font-bold text-white">{t.wildernessClaimed}</h2>
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-rose-400/40 bg-slate-900 p-6 text-center shadow-2xl">
+            <h2 className="text-2xl font-bold text-white">
+              {snap.mode === 'jungle_expedition' ? 'Expedition Ended' : t.wildernessClaimed}
+            </h2>
             <p className="mt-2 text-sm text-rose-300">{snap.failReason}</p>
-            <p className="mt-2 text-xs text-slate-400">
-              {playerName} · {snap.score} pts · +{snap.xpEarned + 25} XP ·{' '}
-              {formatDuration(snap.elapsedSec)}
+            {snap.mode === 'jungle_expedition' && (
+              <div className="mt-2 flex items-center justify-center gap-1.5">
+                {[1, 2, 3].map((starIdx) => (
+                  <Star
+                    key={starIdx}
+                    className={`h-5 w-5 ${
+                      starIdx <= snap.starsEarned
+                        ? 'fill-amber-300 text-amber-300'
+                        : 'text-slate-600'
+                    }`}
+                  />
+                ))}
+              </div>
+            )}
+            <p className="mt-2 text-xs text-slate-400 tabular-nums">
+              {playerName} · {snap.score} pts
+              {snap.mode === 'jungle_expedition' ? ` · ${snap.distanceMeters}m · +${snap.coinsEarned} Coins` : ''} · +
+              {snap.xpEarned + 25} XP · {formatDuration(snap.elapsedSec)}
             </p>
+            {snap.mode === 'jungle_expedition' && runPhotos.length > 0 && (
+              <div className="mt-2.5 flex gap-1.5 overflow-x-auto pb-1">
+                {runPhotos.slice(0, 5).map((ph) => (
+                  <div key={ph.id} className="w-20 shrink-0 overflow-hidden rounded-lg border border-white/15 bg-slate-950">
+                    <img src={ph.dataUrl} alt={ph.speciesName} className="h-12 w-full object-cover" />
+                    <div className="truncate px-1 py-0.5 text-[9px] text-slate-200">
+                      {ph.speciesName}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
             <div className="mt-3 rounded-xl border border-white/10 bg-slate-950/70 p-3 text-left text-xs text-slate-300">
               <div className="font-bold text-white">
                 {lang === 'ur' ? ending.titleUr : ending.title} ({snap.conservationScore}%)
@@ -2173,7 +2710,7 @@ export function GamePage({
                 className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 py-2.5 text-sm font-bold text-slate-950 hover:bg-emerald-400"
               >
                 <RotateCcw className="h-4 w-4" />
-                {t.tryAgain}
+                {snap.mode === 'jungle_expedition' ? 'Run again' : t.tryAgain}
               </button>
               <button
                 type="button"
@@ -2199,6 +2736,7 @@ export function GamePage({
       {showFieldGuide && snap && (
         <FieldGuideModal
           photographedIds={snap.photographedSpecies}
+          goldenSpeciesFound={prog.goldenSpeciesFound}
           onClose={() => setShowFieldGuide(false)}
         />
       )}

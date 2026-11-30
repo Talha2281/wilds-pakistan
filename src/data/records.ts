@@ -14,6 +14,16 @@ export interface LeaderboardResult {
   supabaseNote?: string;
 }
 
+export function normalizeGameMode(raw?: string | null): GameMode {
+  if (raw === 'wild_life' || raw === 'ranger_patrol' || raw === 'jungle_expedition') {
+    return raw;
+  }
+  if (raw === 'photo_safari') {
+    return 'jungle_expedition';
+  }
+  return 'wild_life';
+}
+
 const DEFAULT_SEED_RECORDS: PlayerRecord[] = [
   {
     id: 'seed-1',
@@ -47,16 +57,19 @@ const DEFAULT_SEED_RECORDS: PlayerRecord[] = [
   {
     id: 'seed-3',
     playerName: 'Hamza S.',
-    mode: 'photo_safari',
+    mode: 'jungle_expedition',
     animalId: 'ranger',
     biomeId: 'deosai_plateau',
-    score: 1620,
-    elapsedSec: 94,
+    score: 2140,
+    elapsedSec: 186,
     victory: true,
     seed: 3321,
     timestamp: Date.now() - 86400000,
-    summary: '5/5 Species Cataloged',
-    conservationScore: 82,
+    summary: '1,950m · 5 Species · 3★',
+    conservationScore: 84,
+    distanceMeters: 1950,
+    vehicleId: 'jeep',
+    stars: 3,
   },
 ];
 
@@ -85,7 +98,10 @@ export function loadLocalRecords(): PlayerRecord[] {
     }
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [...DEFAULT_SEED_RECORDS];
-    return parsed as PlayerRecord[];
+    return (parsed as PlayerRecord[]).map((r) => ({
+      ...r,
+      mode: normalizeGameMode(r.mode),
+    }));
   } catch {
     return [...DEFAULT_SEED_RECORDS];
   }
@@ -440,7 +456,12 @@ export async function fetchSharedLeaderboard(
         .limit(limit);
       if (scope === 'daily') query = query.eq('daily_date', today);
       else if (scope === 'weekly') query = query.eq('week_key', week);
-      if (modeFilter !== 'all') query = query.eq('mode', modeFilter);
+      if (modeFilter !== 'all') {
+        query =
+          modeFilter === 'jungle_expedition'
+            ? query.in('mode', ['jungle_expedition', 'photo_safari'])
+            : query.eq('mode', modeFilter);
+      }
 
       const { data, error } = await query;
       if (!error && Array.isArray(data)) {
@@ -448,7 +469,7 @@ export async function fetchSharedLeaderboard(
           id: String(row.id),
           playerName: String(row.player_name),
           round: Number(row.round) || 1,
-          mode: row.mode as GameMode,
+          mode: normalizeGameMode(String(row.mode)),
           animalId: row.animal_id as AnimalId,
           biomeId: row.biome_id as BiomeId,
           score: Number(row.score) || 0,
@@ -525,7 +546,7 @@ export function clearLocalRecords(): void {
 export const MODE_LABELS: Record<GameMode, string> = {
   wild_life: 'Wild Life',
   ranger_patrol: 'Ranger Patrol',
-  photo_safari: 'Photo Safari',
+  jungle_expedition: 'Jungle Expedition',
 };
 
 export function createRecordId(): string {
@@ -553,6 +574,8 @@ export function buildRecordSummary(params: {
   sRankCount?: number;
   rareShotsCount?: number;
   safariChallengeDone?: boolean;
+  distanceMeters?: number;
+  starsEarned?: number;
 }): string {
   const prefix = params.round && params.round > 1 ? `Rd ${params.round} · ` : '';
   if (params.mode === 'wild_life') {
@@ -561,12 +584,17 @@ export function buildRecordSummary(params: {
   if (params.mode === 'ranger_patrol') {
     return `${prefix}${params.poachersArrested} Arrests · ${params.animalsRescued} Rescues · ${params.snaresCleared} Snares`;
   }
+  const distPart =
+    params.distanceMeters != null && params.distanceMeters > 0
+      ? `${Math.round(params.distanceMeters)}m · `
+      : '';
   const extras: string[] = [];
+  if (params.starsEarned && params.starsEarned > 0) extras.push(`${params.starsEarned}★`);
   if (params.sRankCount && params.sRankCount > 0) extras.push(`${params.sRankCount} S-Rank`);
   if (params.rareShotsCount && params.rareShotsCount > 0) extras.push(`${params.rareShotsCount} Rare+`);
-  if (params.safariChallengeDone) extras.push('Challenge ✓');
+  if (params.safariChallengeDone) extras.push('Goal ✓');
   const tail = extras.length > 0 ? ` · ${extras.join(' · ')}` : '';
-  return `${prefix}${params.photosTaken}/${params.photosTarget} Species${tail}`;
+  return `${prefix}${distPart}${params.photosTaken}/${params.photosTarget} Species${tail}`;
 }
 
 export function isAnimalBiomeHome(animalId: AnimalId, biomeId: BiomeId): boolean {

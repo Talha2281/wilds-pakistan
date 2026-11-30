@@ -1,12 +1,24 @@
-import { AnimalId, GrowthStage, SkinSpec } from '../types/game';
+import { AnimalId, BiomeId, GrowthStage, SkinSpec, UpgradeId, VehicleId } from '../types/game';
 import { ANIMALS } from './animals';
 import { getCurrentWeekKey } from './dailyExpedition';
+import { UPGRADE_CATALOG, VEHICLES, getUpgradeCost } from './vehicles';
 
 const PROG_KEY = 'wild_pakistan_progression_v1';
 
+export interface BiomeBestRecord {
+  bestScore: number;
+  bestDistanceMeters: number;
+}
+
 export interface ProgressionState {
   xp: number;
+  coins: number;
   equippedSkins: Partial<Record<AnimalId, string>>;
+  selectedVehicle: VehicleId;
+  unlockedVehicles: VehicleId[];
+  upgradeLevels: Record<UpgradeId, number>;
+  goldenSpeciesFound: string[];
+  bestByBiome: Partial<Record<BiomeId, BiomeBestRecord>>;
   tutorialCompleted: boolean;
   dailyCompletedDates: string[];
   weeklyCounters: Record<
@@ -21,9 +33,22 @@ export interface ProgressionState {
   >;
 }
 
+const DEFAULT_UPGRADES: Record<UpgradeId, number> = {
+  armor: 0,
+  fuel_tank: 0,
+  camera_lens: 0,
+  repair_kit: 0,
+};
+
 const DEFAULT_PROG: ProgressionState = {
   xp: 0,
+  coins: 100,
   equippedSkins: {},
+  selectedVehicle: 'jeep',
+  unlockedVehicles: ['jeep'],
+  upgradeLevels: { ...DEFAULT_UPGRADES },
+  goldenSpeciesFound: [],
+  bestByBiome: {},
   tutorialCompleted: false,
   dailyCompletedDates: [],
   weeklyCounters: {},
@@ -32,17 +57,52 @@ const DEFAULT_PROG: ProgressionState = {
 export function loadProgression(): ProgressionState {
   try {
     const raw = localStorage.getItem(PROG_KEY);
-    if (!raw) return { ...DEFAULT_PROG };
+    if (!raw) return { ...DEFAULT_PROG, upgradeLevels: { ...DEFAULT_UPGRADES } };
     const parsed = JSON.parse(raw) as Partial<ProgressionState>;
+    const validVehicles = new Set<VehicleId>([
+      'jeep',
+      'bike',
+      'rally_car',
+      'boat',
+      'atv',
+      'expedition_truck',
+    ]);
+    const unlockedVehicles: VehicleId[] = Array.isArray(parsed.unlockedVehicles)
+      ? Array.from(
+          new Set<VehicleId>([
+            'jeep',
+            ...parsed.unlockedVehicles.filter((v): v is VehicleId =>
+              validVehicles.has(v as VehicleId),
+            ),
+          ]),
+        )
+      : ['jeep'];
+    const selectedVehicle: VehicleId =
+      parsed.selectedVehicle && unlockedVehicles.includes(parsed.selectedVehicle)
+        ? parsed.selectedVehicle
+        : 'jeep';
     return {
       xp: Math.max(0, Number(parsed.xp) || 0),
+      coins: parsed.coins != null ? Math.max(0, Number(parsed.coins) || 0) : DEFAULT_PROG.coins,
       equippedSkins: parsed.equippedSkins ?? {},
+      selectedVehicle,
+      unlockedVehicles,
+      upgradeLevels: {
+        armor: Math.max(0, Math.min(4, Number(parsed.upgradeLevels?.armor) || 0)),
+        fuel_tank: Math.max(0, Math.min(4, Number(parsed.upgradeLevels?.fuel_tank) || 0)),
+        camera_lens: Math.max(0, Math.min(4, Number(parsed.upgradeLevels?.camera_lens) || 0)),
+        repair_kit: Math.max(0, Math.min(4, Number(parsed.upgradeLevels?.repair_kit) || 0)),
+      },
+      goldenSpeciesFound: Array.isArray(parsed.goldenSpeciesFound)
+        ? Array.from(new Set(parsed.goldenSpeciesFound))
+        : [],
+      bestByBiome: parsed.bestByBiome ?? {},
       tutorialCompleted: Boolean(parsed.tutorialCompleted),
       dailyCompletedDates: Array.isArray(parsed.dailyCompletedDates) ? parsed.dailyCompletedDates : [],
       weeklyCounters: parsed.weeklyCounters ?? {},
     };
   } catch {
-    return { ...DEFAULT_PROG };
+    return { ...DEFAULT_PROG, upgradeLevels: { ...DEFAULT_UPGRADES } };
   }
 }
 
@@ -97,6 +157,100 @@ export function equipSkin(animalId: AnimalId, skinId: string): ProgressionState 
   return st;
 }
 
+export function isVehicleAvailable(
+  vehicleId: VehicleId,
+  state: ProgressionState,
+  biomeId?: BiomeId,
+): boolean {
+  if (vehicleId === 'jeep') return true;
+  // River boat is also available as a rental craft on Indus River routes
+  if (vehicleId === 'boat' && biomeId === 'indus_river') return true;
+  return state.unlockedVehicles.includes(vehicleId);
+}
+
+export function selectVehicle(vehicleId: VehicleId, biomeId?: BiomeId): ProgressionState {
+  const st = loadProgression();
+  if (isVehicleAvailable(vehicleId, st, biomeId)) {
+    st.selectedVehicle = vehicleId;
+    saveProgression(st);
+  }
+  return st;
+}
+
+export function unlockVehicleWithCoins(vehicleId: VehicleId): {
+  ok: boolean;
+  state: ProgressionState;
+  reason?: string;
+} {
+  const st = loadProgression();
+  if (st.unlockedVehicles.includes(vehicleId)) {
+    st.selectedVehicle = vehicleId;
+    saveProgression(st);
+    return { ok: true, state: st };
+  }
+  const spec = VEHICLES[vehicleId];
+  if (st.coins < spec.unlockCoins) {
+    return {
+      ok: false,
+      state: st,
+      reason: `Need ${spec.unlockCoins} coins to unlock ${spec.name}. Earn coins on runs!`,
+    };
+  }
+  st.coins -= spec.unlockCoins;
+  st.unlockedVehicles = Array.from(new Set([...st.unlockedVehicles, vehicleId]));
+  st.selectedVehicle = vehicleId;
+  saveProgression(st);
+  return { ok: true, state: st };
+}
+
+export function purchaseUpgrade(upgradeId: UpgradeId): {
+  ok: boolean;
+  state: ProgressionState;
+  reason?: string;
+} {
+  const st = loadProgression();
+  const curLv = st.upgradeLevels[upgradeId] ?? 0;
+  const spec = UPGRADE_CATALOG[upgradeId];
+  if (curLv >= spec.maxLevel) {
+    return { ok: false, state: st, reason: `${spec.name} is already maxed.` };
+  }
+  const cost = getUpgradeCost(upgradeId, curLv);
+  if (st.coins < cost) {
+    return { ok: false, state: st, reason: `Need ${cost} coins for Level ${curLv + 1}.` };
+  }
+  st.coins -= cost;
+  st.upgradeLevels[upgradeId] = curLv + 1;
+  saveProgression(st);
+  return { ok: true, state: st };
+}
+
+export function awardExpeditionRewards(params: {
+  xpDelta: number;
+  coinsDelta: number;
+  biomeId?: BiomeId;
+  score?: number;
+  distanceMeters?: number;
+  goldenSpecies?: string[];
+}): ProgressionState {
+  const st = loadProgression();
+  st.xp = Math.max(0, st.xp + Math.round(params.xpDelta));
+  st.coins = Math.max(0, st.coins + Math.round(params.coinsDelta));
+  if (params.goldenSpecies && params.goldenSpecies.length > 0) {
+    st.goldenSpeciesFound = Array.from(
+      new Set([...st.goldenSpeciesFound, ...params.goldenSpecies]),
+    );
+  }
+  if (params.biomeId) {
+    const prev = st.bestByBiome[params.biomeId] ?? { bestScore: 0, bestDistanceMeters: 0 };
+    st.bestByBiome[params.biomeId] = {
+      bestScore: Math.max(prev.bestScore, Math.round(params.score ?? 0)),
+      bestDistanceMeters: Math.max(prev.bestDistanceMeters, Math.round(params.distanceMeters ?? 0)),
+    };
+  }
+  saveProgression(st);
+  return st;
+}
+
 export function addProgressionXp(amount: number): ProgressionState {
   const st = loadProgression();
   st.xp = Math.max(0, st.xp + Math.round(amount));
@@ -109,6 +263,7 @@ export function markTutorialCompleted(): ProgressionState {
   if (!st.tutorialCompleted) {
     st.tutorialCompleted = true;
     st.xp += 100;
+    st.coins += 25;
     saveProgression(st);
   }
   return st;
@@ -119,6 +274,7 @@ export function recordDailyCompletion(dateKey: string): ProgressionState {
   if (!st.dailyCompletedDates.includes(dateKey)) {
     st.dailyCompletedDates = [dateKey, ...st.dailyCompletedDates].slice(0, 30);
     st.xp += 150;
+    st.coins += 50;
     saveProgression(st);
   }
   return st;

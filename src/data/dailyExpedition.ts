@@ -91,7 +91,7 @@ const DAILY_ROTATION: Array<{
   {
     biomeId: 'thar_desert',
     animalId: 'ranger',
-    mode: 'photo_safari',
+    mode: 'jungle_expedition',
     season: 'spring',
     speciesOfDayId: 'gazelle',
   },
@@ -101,6 +101,13 @@ const DAILY_ROTATION: Array<{
     mode: 'wild_life',
     season: 'autumn',
     speciesOfDayId: 'ibex',
+  },
+  {
+    biomeId: 'indus_river',
+    animalId: 'ranger',
+    mode: 'jungle_expedition',
+    season: 'summer',
+    speciesOfDayId: 'indus_dolphin_npc',
   },
 ];
 
@@ -116,14 +123,14 @@ export function getDailyExpedition(date = new Date()): DailyExpeditionSpec {
       ? `Survive as ${animal.name} in ${biome.name} (${slot.season}) & collect all Spirit Orbs.`
       : slot.mode === 'ranger_patrol'
         ? `Arrest every poacher, rescue wildlife & clear snares in ${biome.name}.`
-        : `Photograph 5 distinct wild species in ${biome.name} without disturbing herds.`;
+        : `Drive the shared ${biome.name} Jungle Expedition route, dodge hazards & photograph 3+ species before fuel runs out.`;
 
   const goalTextUr =
     slot.mode === 'wild_life'
       ? `${biome.nameUr} میں ${animal.nameUr} بن کر زندہ رہیں اور تمام روحانی گولے جمع کریں۔`
       : slot.mode === 'ranger_patrol'
         ? `${biome.nameUr} میں تمام شکاری پکڑیں، جانور بچائیں اور پھندے صاف کریں۔`
-        : `${biome.nameUr} میں 5 مختلف جنگلی جانوروں کی تصاویر کھینچیں۔`;
+        : `${biome.nameUr} کے مشترکہ جنگل ایکسپیڈیشن ٹریل پر گاڑی چلائیں اور کم از کم 3 جانوروں کی تصاویر کھینچیں۔`;
 
   return {
     dateKey,
@@ -184,10 +191,10 @@ export function getWeeklyChallengePool(date = new Date()): WeeklyChallengeSpec[]
     },
     {
       weekKey,
-      title: 'National Wildlife Archivist',
-      titleUr: 'قومی جنگلی حیات فوٹوگرافر',
-      description: 'Log 8 wildlife species photos in Photo Safari this week.',
-      descriptionUr: 'اس ہفتے فوٹو سفاری میں 8 جنگلی جانوروں کی تصاویر محفوظ کریں۔',
+      title: 'Jungle Expedition Scout',
+      titleUr: 'جنگل ایکسپیڈیشن سکاؤٹ',
+      description: 'Log 8 wildlife species photos on Jungle Expedition trails this week.',
+      descriptionUr: 'اس ہفتے جنگل ایکسپیڈیشن میں 8 جنگلی جانوروں کی تصاویر محفوظ کریں۔',
       targetCount: 8,
       metric: 'photos',
       rewardXp: 280,

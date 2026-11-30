@@ -83,8 +83,8 @@ export const LANDING_FAQS = [
     a: 'Every run saves locally and syncs to the shared Hall of Rangers (All-Time, Daily, and Weekly boards via Supabase PostgreSQL or live server when connected).',
   },
   {
-    q: 'How does Photo Safari Rarity × Quality scoring work?',
-    a: 'Photo Safari multiplies each animal species rarity (Common 100 pts, Rare 220 pts, Legendary 400 pts for Snow Leopard and Indus Dolphin) by composition grade (S-Rank 2.0× down to C-Rank 0.7×), plus Species of the Day 2× bonuses and rotating Field Challenges.',
+    q: 'How does Jungle Expedition vehicle driving & photography work?',
+    a: 'Drive a Karakoram 4×4 Jeep, Trail Bike, or Indus River Boat along a winding 2 km trail with fallen logs, rockslides, narrow bridges, storms, night sections, and patrolling poacher trucks. Hold wildlife in the viewfinder (~1s) for automatic shots, risk off-path detours for 2.2× Golden Variants, earn coins & stars, and upgrade your armor, fuel tank, camera lens, and repair kit.',
   },
   {
     q: 'Can I create a free account and submit game feedback?',
@@ -119,7 +119,7 @@ export function LandingPage({ account, onOpenAuth, onNavigateGame }: LandingPage
       try {
         await navigator.share({
           title: 'Wild Pakistan – The Last Wilderness',
-          text: 'Play free 3D wildlife survival, Ranger Patrol & Photo Safari across Pakistan!',
+          text: 'Play free 3D wildlife survival, Ranger Patrol & Jungle Expedition across Pakistan!',
           url: shareUrl,
         });
         return;
@@ -523,10 +523,10 @@ export function LandingPage({ account, onOpenAuth, onNavigateGame }: LandingPage
                 </span>
                 <button
                   type="button"
-                  onClick={() => onNavigateGame('photo_safari')}
+                  onClick={() => onNavigateGame('jungle_expedition')}
                   className="font-semibold text-sky-300 hover:text-sky-200"
                 >
-                  {lang === 'ur' ? 'تصویر کھینچیں ←' : 'Photograph in Safari →'}
+                  {lang === 'ur' ? 'ایکسپیڈیشن میں تصویر کھینچیں ←' : 'Photograph in Expedition →'}
                 </button>
               </div>
             </div>
@@ -590,17 +590,17 @@ export function LandingPage({ account, onOpenAuth, onNavigateGame }: LandingPage
                 <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-sky-500/20 text-sky-300">
                   <Camera className="h-6 w-6" />
                 </div>
-                <h3 className="mt-4 text-xl font-bold text-white">{t.modes.photo_safari}</h3>
+                <h3 className="mt-4 text-xl font-bold text-white">{t.modes.jungle_expedition}</h3>
                 <p className="mt-2 text-sm leading-relaxed text-slate-300">
-                  Hold steady to capture real 3D snapshots into your shareable Photo Album while predators leave photographers undisturbed.
+                  Drive a Jeep, Trail Bike, or River Boat along winding wilderness trails, dodge hazards &amp; poacher trucks, snap rare &amp; golden wildlife, and earn stars for upgrades.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => onNavigateGame('photo_safari')}
+                onClick={() => onNavigateGame('jungle_expedition')}
                 className="mt-6 inline-flex items-center gap-2 text-sm font-semibold text-sky-300 hover:text-sky-200"
               >
-                Play {t.modes.photo_safari} <ArrowRight className="h-4 w-4" />
+                Play {t.modes.jungle_expedition} <ArrowRight className="h-4 w-4" />
               </button>
             </div>
           </div>
@@ -775,7 +775,7 @@ export function LandingPage({ account, onOpenAuth, onNavigateGame }: LandingPage
 
                 {/* Mode Filter */}
                 <div className="flex flex-wrap gap-1">
-                  {(['all', 'wild_life', 'ranger_patrol', 'photo_safari'] as const).map((m) => (
+                  {(['all', 'wild_life', 'ranger_patrol', 'jungle_expedition'] as const).map((m) => (
                     <button
                       key={m}
                       type="button"
@@ -928,9 +928,9 @@ export function LandingPage({ account, onOpenAuth, onNavigateGame }: LandingPage
                 </p>
               </div>
               <div className="rounded-2xl border border-white/10 bg-slate-950/75 p-4">
-                <div className="text-xs font-bold text-amber-300 uppercase">Photo Safari Scoring</div>
+                <div className="text-xs font-bold text-amber-300 uppercase">Jungle Expedition Trails</div>
                 <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
-                  Species Rarity (Common 100 · Rare 220 · Legendary 400) × Quality Grade (S 2.0× · A 1.5× · B 1.1× · C 0.7×) + 1.5× Action Bonus &amp; 2× Species of the Day.
+                  Jeep, Trail Bike &amp; River Boat routes through all 5 biomes with hazards, storms, night drives, 2.2× Golden variants, high-speed photo bonuses, and vehicle upgrades.
                 </p>
               </div>
               <div className="rounded-2xl border border-white/10 bg-slate-950/75 p-4">

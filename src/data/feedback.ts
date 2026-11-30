@@ -3,11 +3,13 @@ import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 import { AnimalId, BiomeId, GameMode } from '../types/game';
 
 const FEEDBACK_STORAGE_KEY = 'wild_pakistan_feedback_v1';
+const FEEDBACK_META_KEY = 'wild_pakistan_feedback_prompt_v1';
+export const FEEDBACK_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000; // 1 month
 
 export type FeedbackCategory =
   | 'Gameplay & Controls'
   | '3D Graphics & Biomes'
-  | 'Photo Safari'
+  | 'Jungle Expedition'
   | 'Sound & Audio'
   | 'Bug Report'
   | 'Feature Request';
@@ -15,7 +17,7 @@ export type FeedbackCategory =
 export const FEEDBACK_CATEGORIES: FeedbackCategory[] = [
   'Gameplay & Controls',
   '3D Graphics & Biomes',
-  'Photo Safari',
+  'Jungle Expedition',
   'Sound & Audio',
   'Bug Report',
   'Feature Request',
@@ -95,6 +97,74 @@ function saveLocalFeedback(entry: PlayerFeedbackEntry): void {
   } catch {
     // ignore quota errors
   }
+}
+
+function normalizePlayerKey(playerKey?: string): string {
+  const clean = (playerKey || '').trim().toLowerCase();
+  return clean || 'default_player';
+}
+
+function loadFeedbackMetaMap(): Record<string, number> {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(FEEDBACK_META_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function recordFeedbackSubmitted(playerKey?: string, nowMs = Date.now()): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const map = loadFeedbackMetaMap();
+    map[normalizePlayerKey(playerKey)] = nowMs;
+    localStorage.setItem(FEEDBACK_META_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getFeedbackLastSubmittedAt(playerKey?: string): number | null {
+  const map = loadFeedbackMetaMap();
+  const key = normalizePlayerKey(playerKey);
+  if (typeof map[key] === 'number' && Number.isFinite(map[key])) {
+    return map[key];
+  }
+  const entries = loadLocalFeedback();
+  const matched = entries.find((e) => {
+    const emailMatch = e.userEmail && e.userEmail.trim().toLowerCase() === key;
+    const nameMatch = e.playerName.trim().toLowerCase() === key;
+    return emailMatch || nameMatch || key === 'default_player';
+  });
+  if (matched) {
+    const ts = Date.parse(matched.createdAtIso);
+    return Number.isFinite(ts) ? ts : null;
+  }
+  return null;
+}
+
+/**
+ * Feedback prompt policy:
+ * - New player who has never submitted feedback: prompt until they submit.
+ * - Returning player who submitted within the last 30 days (1 month): never auto-prompt.
+ * - Returning player after 1 month has passed: prompt randomly (~35% chance).
+ */
+export function shouldPromptForFeedback(
+  playerKey?: string,
+  nowMs = Date.now(),
+  randomRoll = Math.random(),
+): boolean {
+  const lastSubmittedAt = getFeedbackLastSubmittedAt(playerKey);
+  if (lastSubmittedAt === null) {
+    return true;
+  }
+  if (nowMs - lastSubmittedAt < FEEDBACK_COOLDOWN_MS) {
+    return false;
+  }
+  return randomRoll < 0.35;
 }
 
 export async function submitPlayerFeedback(

@@ -63,6 +63,11 @@ export function RecordsModal({ records, onClose }: RecordsModalProps) {
                           {rec.conservationScore}%
                         </span>
                       )}
+                      {rec.stars != null && rec.stars > 0 && (
+                        <span className="inline-flex items-center gap-0.5 rounded bg-amber-400/20 px-2 py-0.5 text-[11px] font-bold text-amber-200">
+                          {rec.stars}★
+                        </span>
+                      )}
                       {rec.victory && (
                         <span className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-[11px] font-medium text-amber-300">
                           <Trophy className="h-3 w-3" />
@@ -77,7 +82,12 @@ export function RecordsModal({ records, onClose }: RecordsModalProps) {
                   </div>
                   <div className="text-right tabular-nums">
                     <div className="text-base font-bold text-amber-300">{rec.score} pts</div>
-                    <div className="text-xs text-slate-400">{formatDuration(rec.elapsedSec)}</div>
+                    <div className="text-xs text-slate-400">
+                      {formatDuration(rec.elapsedSec)}
+                      {rec.distanceMeters != null && rec.distanceMeters > 0
+                        ? ` · ${rec.distanceMeters}m`
+                        : ''}
+                    </div>
                   </div>
                 </div>
               ))}

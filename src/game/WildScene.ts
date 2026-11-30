@@ -3,15 +3,18 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ANIMALS } from '../data/animals';
 import { BIOMES } from '../data/biomes';
 import { getGrowthStageFromRunXp } from '../data/progression';
+import { sampleTrailAtZ } from '../sim/expeditionTrail';
 import {
   WATER_LEVEL,
   WORLD_RADIUS,
   getTerrainHeight,
+  getWorldRiverBridges,
 } from '../sim/terrainMath';
 import { GameSimulation, SimInput } from '../sim/worldSim';
 import {
   BiomeId,
   CoopPeerState,
+  ExpeditionTrailData,
   RangerToolId,
   SeasonId,
   SimEvent,
@@ -23,11 +26,19 @@ import { MaterialBundle, createBiomeMaterials } from './materials';
 import {
   RigHandles,
   animateActorRig,
+  animateVehicleRig,
+  applyGoldenVariantTint,
+  buildBoostPadMesh,
   buildCageOverlay,
   buildCharacterRig,
+  buildCheckpointGateMesh,
   buildCoopNameBadge,
+  buildExpeditionPickupMesh,
+  buildHazardMesh,
   buildJaalMesh,
   buildNpcRig,
+  buildRampMesh,
+  buildVehicleRig,
   setRigHurtFlash,
 } from './models';
 
@@ -152,10 +163,16 @@ function buildTerrainMesh(
   sim: GameSimulation,
   material: THREE.MeshStandardMaterial,
 ): THREE.Mesh {
-  const size = WORLD_RADIUS * 2.25;
-  const segs = 176;
-  const geo = new THREE.PlaneGeometry(size, size, segs, segs);
+  const trail = sim.layout.terrain.expeditionTrail;
+  const width = trail ? 300 : WORLD_RADIUS * 2.25;
+  const length = trail ? trail.trailLength + 200 : WORLD_RADIUS * 2.25;
+  const segX = trail ? 68 : 176;
+  const segZ = trail ? 220 : 176;
+  const geo = new THREE.PlaneGeometry(width, length, segX, segZ);
   geo.rotateX(-Math.PI / 2);
+  if (trail) {
+    geo.translate(0, 0, trail.trailLength * 0.5);
+  }
 
   const pos = geo.attributes.position;
   const colors = new Float32Array(pos.count * 3);
@@ -210,6 +227,284 @@ function buildTerrainMesh(
   const mesh = new THREE.Mesh(geo, material);
   mesh.receiveShadow = true;
   return mesh;
+}
+
+function createExpeditionTrailVisuals(
+  trail: ExpeditionTrailData,
+  biomeId: BiomeId,
+): THREE.Group {
+  const group = new THREE.Group();
+
+  // Trail road ribbon mesh
+  const step = 12;
+  const rows = Math.floor(trail.trailLength / step) + 2;
+  const positions: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i < rows; i++) {
+    const z = Math.min(trail.trailLength + 12, i * step - 12);
+    const s = sampleTrailAtZ(z, trail);
+    const hw = s.isBridge ? s.halfWidth * 0.94 : s.halfWidth * 0.9;
+    const y = s.isBridge ? s.elevation + 0.04 : s.isWater ? -0.82 : s.elevation + 0.05;
+    positions.push(s.centerX - hw, y, z);
+    positions.push(s.centerX + hw, y, z);
+  }
+  for (let i = 0; i < rows - 1; i++) {
+    const a = i * 2;
+    const b = a + 2;
+    indices.push(a, a + 1, b);
+    indices.push(b, a + 1, b + 1);
+  }
+
+  const roadGeo = new THREE.BufferGeometry();
+  roadGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  roadGeo.setIndex(indices);
+  roadGeo.computeVertexNormals();
+  const roadColor =
+    biomeId === 'thar_desert'
+      ? '#b8945e'
+      : biomeId === 'northern_mountains'
+        ? '#717882'
+        : '#785e42';
+  const roadMat = new THREE.MeshStandardMaterial({
+    color: roadColor,
+    roughness: 0.92,
+    metalness: 0.02,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const roadMesh = new THREE.Mesh(roadGeo, roadMat);
+  roadMesh.receiveShadow = true;
+  group.add(roadMesh);
+
+  // Track edge tire-rut / racing stripe ribbons + continuous fixed-track border guardrails
+  const stripePositions: number[] = [];
+  const stripeIndices: number[] = [];
+  const railPositions: number[] = [];
+  const railIndices: number[] = [];
+  const postMatrices: THREE.Matrix4[] = [];
+  const postColors: THREE.Color[] = [];
+  let stripeRow = 0;
+  let railRow = 0;
+
+  for (let i = 0; i < rows; i++) {
+    const z = Math.min(trail.trailLength + 12, i * step - 12);
+    const s = sampleTrailAtZ(z, trail);
+    if (!s.isWater) {
+      const rutOffset = s.isBridge ? 1.15 : 2.1;
+      const y = s.elevation + 0.08;
+      stripePositions.push(s.centerX - rutOffset - 0.35, y, z);
+      stripePositions.push(s.centerX - rutOffset + 0.35, y, z);
+      stripePositions.push(s.centerX + rutOffset - 0.35, y, z);
+      stripePositions.push(s.centerX + rutOffset + 0.35, y, z);
+      if (stripeRow > 0) {
+        const p = (stripeRow - 1) * 4;
+        const c = stripeRow * 4;
+        stripeIndices.push(p, p + 1, c, c, p + 1, c + 1);
+        stripeIndices.push(p + 2, p + 3, c + 2, c + 2, p + 3, c + 3);
+      }
+      stripeRow++;
+
+      // Continuous raised left/right fixed-track border guardrails
+      if (!s.isBridge) {
+        const railOut = s.halfWidth * 0.96;
+        const railIn = s.halfWidth * 0.88;
+        const ryTop = s.elevation + 0.42;
+        const ryBase = s.elevation + 0.02;
+        // Left rail inner face + top cap + right rail top cap + inner face
+        railPositions.push(
+          s.centerX - railOut, ryBase, z,
+          s.centerX - railIn, ryTop, z,
+          s.centerX + railIn, ryTop, z,
+          s.centerX + railOut, ryBase, z,
+        );
+        if (railRow > 0) {
+          const p = (railRow - 1) * 4;
+          const c = railRow * 4;
+          railIndices.push(p, p + 1, c, c, p + 1, c + 1);
+          railIndices.push(p + 2, p + 3, c + 2, c + 2, p + 3, c + 3);
+        }
+        railRow++;
+      }
+    }
+  }
+
+  if (stripeRow > 1) {
+    const stripeGeo = new THREE.BufferGeometry();
+    stripeGeo.setAttribute('position', new THREE.Float32BufferAttribute(stripePositions, 3));
+    stripeGeo.setIndex(stripeIndices);
+    stripeGeo.computeVertexNormals();
+    const stripeMat = new THREE.MeshStandardMaterial({
+      color: biomeId === 'thar_desert' ? '#926f3c' : '#4a3723',
+      roughness: 0.96,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const stripeMesh = new THREE.Mesh(stripeGeo, stripeMat);
+    stripeMesh.receiveShadow = true;
+    group.add(stripeMesh);
+  }
+
+  if (railRow > 1) {
+    const borderGeo = new THREE.BufferGeometry();
+    borderGeo.setAttribute('position', new THREE.Float32BufferAttribute(railPositions, 3));
+    borderGeo.setIndex(railIndices);
+    borderGeo.computeVertexNormals();
+    const borderMat = new THREE.MeshStandardMaterial({
+      color: biomeId === 'northern_mountains' ? '#94a3b8' : '#b45309',
+      roughness: 0.72,
+      metalness: 0.08,
+      side: THREE.DoubleSide,
+    });
+    const borderMesh = new THREE.Mesh(borderGeo, borderMat);
+    borderMesh.receiveShadow = true;
+    group.add(borderMesh);
+  }
+
+  // Instanced side running-track guide posts every 20m + center lane dashes every 16m
+  const dashMatrices: THREE.Matrix4[] = [];
+  for (let z = 12; z < trail.trailLength; z += 16) {
+    const s = sampleTrailAtZ(z, trail);
+    if (s.isWater || s.isBridge) continue;
+    _dummy.position.set(s.centerX, s.elevation + 0.08, z);
+    _dummy.rotation.set(0, s.tangentAngle, 0);
+    _dummy.scale.set(1, 1, 1);
+    _dummy.updateMatrix();
+    dashMatrices.push(_dummy.matrix.clone());
+  }
+  if (dashMatrices.length > 0) {
+    const dashGeo = new THREE.BoxGeometry(0.28, 0.04, 3.6);
+    const dashMat = new THREE.MeshStandardMaterial({
+      color: '#fde68a',
+      roughness: 0.65,
+    });
+    const dashInst = new THREE.InstancedMesh(dashGeo, dashMat, dashMatrices.length);
+    for (let i = 0; i < dashMatrices.length; i++) {
+      dashInst.setMatrixAt(i, dashMatrices[i]);
+    }
+    dashInst.instanceMatrix.needsUpdate = true;
+    dashInst.computeBoundingSphere();
+    group.add(dashInst);
+  }
+
+  for (let z = 12; z < trail.trailLength; z += 20) {
+    const s = sampleTrailAtZ(z, trail);
+    if (s.isWater || s.isBridge) continue;
+    for (const side of [-1, 1]) {
+      _dummy.position.set(
+        s.centerX + side * (s.halfWidth * 0.9),
+        s.elevation + 0.6,
+        z,
+      );
+      _dummy.rotation.set(0, s.tangentAngle, 0);
+      _dummy.scale.set(1, 1, 1);
+      _dummy.updateMatrix();
+      postMatrices.push(_dummy.matrix.clone());
+      postColors.push(
+        new THREE.Color(Math.floor(z / 20) % 2 === 0 ? '#f59e0b' : '#f8fafc'),
+      );
+    }
+  }
+
+  if (postMatrices.length > 0) {
+    const postGeo = new THREE.CylinderGeometry(0.11, 0.14, 1.2, 6);
+    const postInstMat = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      roughness: 0.55,
+      metalness: 0.15,
+    });
+    const postInst = new THREE.InstancedMesh(postGeo, postInstMat, postMatrices.length);
+    for (let i = 0; i < postMatrices.length; i++) {
+      postInst.setMatrixAt(i, postMatrices[i]);
+      postInst.setColorAt(i, postColors[i]);
+    }
+    postInst.instanceMatrix.needsUpdate = true;
+    if (postInst.instanceColor) postInst.instanceColor.needsUpdate = true;
+    postInst.computeBoundingSphere();
+    group.add(postInst);
+  }
+
+  // Full 3D River Bridges (planks, river pilings, approach spans & safety guardrails)
+  const deckMat = new THREE.MeshStandardMaterial({ color: '#78502e', roughness: 0.85 });
+  const plankMat = new THREE.MeshStandardMaterial({ color: '#5c3b20', roughness: 0.9 });
+  const railMat = new THREE.MeshStandardMaterial({ color: '#d97706', roughness: 0.6 });
+  const postBridgeMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.72, metalness: 0.25 });
+  for (const br of trail.bridgeSegments) {
+    const len = br.endZ - br.startZ;
+    const midZ = (br.startZ + br.endZ) * 0.5;
+    const isWide = br.style === 'river_bridge';
+
+    const deck = new THREE.Mesh(
+      new THREE.BoxGeometry(br.halfWidth * 2, 0.28, len),
+      deckMat,
+    );
+    deck.position.set(br.centerX, br.deckY - 0.06, midZ);
+    deck.receiveShadow = true;
+    group.add(deck);
+
+    // Transverse timber bridge planks
+    const plankGeo = new THREE.BoxGeometry(br.halfWidth * 1.96, 0.06, 0.65);
+    for (let pz = br.startZ + 1.4; pz <= br.endZ - 1.4; pz += 2.2) {
+      const plank = new THREE.Mesh(plankGeo, plankMat);
+      plank.position.set(br.centerX, br.deckY + 0.08, pz);
+      plank.receiveShadow = true;
+      group.add(plank);
+    }
+
+    // Steel/stone river pilings anchored into riverbed beneath the bridge
+    const pileTop = br.deckY - 0.15;
+    const pileBottom = WATER_LEVEL - 1.65;
+    const pileHeight = Math.max(1.4, pileTop - pileBottom);
+    const pileGeo = new THREE.CylinderGeometry(0.24, 0.3, pileHeight, 7);
+    for (let pz = br.startZ + 4; pz <= br.endZ - 4; pz += 8) {
+      for (const side of [-1, 1]) {
+        const pile = new THREE.Mesh(pileGeo, postBridgeMat);
+        pile.position.set(
+          br.centerX + side * (br.halfWidth - 0.35),
+          pileBottom + pileHeight * 0.5,
+          pz,
+        );
+        group.add(pile);
+      }
+    }
+
+    // Left/right guardrails & amber entrance markers
+    for (const side of [-1, 1]) {
+      const rail = new THREE.Mesh(
+        new THREE.BoxGeometry(isWide ? 0.24 : 0.2, 0.78, len),
+        railMat,
+      );
+      rail.position.set(br.centerX + side * (br.halfWidth - 0.14), br.deckY + 0.38, midZ);
+      group.add(rail);
+    }
+  }
+
+  // Checkpoint Arches (25%, 50%, 75%)
+  for (const cp of trail.checkpoints) {
+    group.add(buildCheckpointGateMesh(cp));
+  }
+
+  // Finish Gate Arch at end of trail
+  const endSample = sampleTrailAtZ(trail.trailLength, trail);
+  const archMat = new THREE.MeshStandardMaterial({
+    color: '#10b981',
+    emissive: '#059669',
+    emissiveIntensity: 0.55,
+    roughness: 0.35,
+  });
+  const postMat = new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.4 });
+  for (const side of [-1, 1]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 6.2, 8), postMat);
+    post.position.set(endSample.centerX + side * 6.5, endSample.elevation + 3.0, trail.trailLength);
+    group.add(post);
+  }
+  const banner = new THREE.Mesh(new THREE.BoxGeometry(13.6, 1.35, 0.45), archMat);
+  banner.position.set(endSample.centerX, endSample.elevation + 5.7, trail.trailLength);
+  group.add(banner);
+
+  return group;
 }
 
 function createBiomeTreesInstanced(
@@ -376,6 +671,9 @@ export class WildScene {
 
   private playerRig: RigHandles;
   private npcRigs: Map<string, { rig: RigHandles; cage?: THREE.Group }> = new Map();
+  private poacherTruckRigs: Map<string, RigHandles> = new Map();
+  private pickupMeshes: Map<string, THREE.Object3D> = new Map();
+  private hazardMeshes: Map<string, THREE.Object3D> = new Map();
   private peerRigs: Map<
     string,
     { rig: RigHandles; animalId: string; badge: THREE.Sprite; state: CoopPeerState }
@@ -384,7 +682,20 @@ export class WildScene {
   private dartMeshes: Map<string, THREE.Mesh> = new Map();
   private shikariShotMeshes: Map<string, THREE.Mesh> = new Map();
   private weatherPoints: THREE.Points | null = null;
+  private trailDustPoints: THREE.Points | null = null;
+  private dustVel: Float32Array = new Float32Array(96 * 3);
+  private dustLife: Float32Array = new Float32Array(96);
+  private dustCursor = 0;
+  private dustBurstDone = false;
+  private skyDomeMesh: THREE.Mesh;
+  private mountainRingMesh: THREE.Mesh;
+  private hemiLight: THREE.HemisphereLight;
   private keyLight: THREE.DirectionalLight;
+  private fogRef: THREE.FogExp2;
+  private baseFogColor: THREE.Color;
+  private baseFogDensity: number;
+  private baseSunIntensity: number;
+  private baseHemiIntensity: number;
 
   private clock = new THREE.Clock();
   private frameId = 0;
@@ -395,9 +706,12 @@ export class WildScene {
   private touchMoveX = 0;
   private touchMoveZ = 0;
   private touchSprint = false;
+  private touchBrake = false;
+  private lastSteerInput = 0;
   private pendingAction = false;
   private pendingSecondary = false;
   private pendingCall = false;
+  private pendingJump = false;
 
   private cameraYaw = 0;
   private cameraPitch = 0.28;
@@ -447,8 +761,11 @@ export class WildScene {
 
     this.scene = new THREE.Scene();
     const biome = BIOMES[sim.biomeId];
+    this.baseFogColor = new THREE.Color(biome.fogColor);
+    this.baseFogDensity = biome.fogDensity;
     this.scene.background = new THREE.Color(biome.skyHorizon);
-    this.scene.fog = new THREE.FogExp2(biome.fogColor, biome.fogDensity);
+    this.fogRef = new THREE.FogExp2(biome.fogColor, biome.fogDensity);
+    this.scene.fog = this.fogRef;
 
     const aspect =
       (container.clientWidth || window.innerWidth) /
@@ -460,13 +777,15 @@ export class WildScene {
     this.scene.environment = this.envRT.texture;
     pmrem.dispose();
 
-    const hemi = new THREE.HemisphereLight(
+    this.baseHemiIntensity = biome.hemiIntensity;
+    this.hemiLight = new THREE.HemisphereLight(
       biome.hemiSky,
       biome.hemiGround,
       biome.hemiIntensity,
     );
-    this.scene.add(hemi);
+    this.scene.add(this.hemiLight);
 
+    this.baseSunIntensity = biome.sunIntensity;
     this.keyLight = new THREE.DirectionalLight(biome.sunColor, biome.sunIntensity);
     this.keyLight.position.set(55, 85, 45);
     this.keyLight.castShadow = !this.isSoftwareGl;
@@ -489,14 +808,58 @@ export class WildScene {
     this.scene.add(rimLight);
 
     this.mats = createBiomeMaterials(biome, this.renderer, sim.season);
-    this.scene.add(createSkyDome(biome.skyTop, biome.skyHorizon));
-    this.scene.add(createDistantMountainRing(sim.biomeId, sim.season));
+    this.skyDomeMesh = createSkyDome(biome.skyTop, biome.skyHorizon);
+    this.mountainRingMesh = createDistantMountainRing(sim.biomeId, sim.season);
+    this.scene.add(this.skyDomeMesh);
+    this.scene.add(this.mountainRingMesh);
     this.scene.add(buildTerrainMesh(sim, this.mats.terrainMaterial));
 
-    const waterGeo = new THREE.PlaneGeometry(WORLD_RADIUS * 2.25, WORLD_RADIUS * 2.25, 64, 64);
+    const trail = sim.layout.terrain.expeditionTrail;
+    if (trail) {
+      this.scene.add(createExpeditionTrailVisuals(trail, sim.biomeId));
+    } else {
+      const worldBridges = getWorldRiverBridges(sim.layout.terrain);
+      if (worldBridges.length > 0) {
+        const wDeckMat = new THREE.MeshStandardMaterial({ color: '#78502e', roughness: 0.85 });
+        const wRailMat = new THREE.MeshStandardMaterial({ color: '#d97706', roughness: 0.62 });
+        const wPileMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.75 });
+        for (const wb of worldBridges) {
+          const bGrp = new THREE.Group();
+          bGrp.position.set(wb.x, 0, wb.z);
+          bGrp.rotation.y = wb.heading;
+          const deck = new THREE.Mesh(
+            new THREE.BoxGeometry(wb.spanWidth, 0.28, wb.deckHalfZ * 2),
+            wDeckMat,
+          );
+          deck.position.y = wb.deckY - 0.05;
+          deck.receiveShadow = true;
+          bGrp.add(deck);
+          for (const sideZ of [-1, 1]) {
+            const rail = new THREE.Mesh(
+              new THREE.BoxGeometry(wb.spanWidth, 0.72, 0.2),
+              wRailMat,
+            );
+            rail.position.set(0, wb.deckY + 0.34, sideZ * (wb.deckHalfZ - 0.12));
+            bGrp.add(rail);
+          }
+          for (let px = -wb.spanWidth * 0.36; px <= wb.spanWidth * 0.36; px += wb.spanWidth * 0.36) {
+            for (const sideZ of [-1, 1]) {
+              const pile = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 2.6, 6), wPileMat);
+              pile.position.set(px, wb.deckY - 1.35, sideZ * (wb.deckHalfZ - 0.3));
+              bGrp.add(pile);
+            }
+          }
+          this.scene.add(bGrp);
+        }
+      }
+    }
+
+    const waterW = trail ? 300 : WORLD_RADIUS * 2.25;
+    const waterL = trail ? trail.trailLength + 200 : WORLD_RADIUS * 2.25;
+    const waterGeo = new THREE.PlaneGeometry(waterW, waterL, 48, trail ? 120 : 64);
     const waterMesh = new THREE.Mesh(waterGeo, this.mats.waterMaterial);
     waterMesh.rotation.x = -Math.PI / 2;
-    waterMesh.position.y = WATER_LEVEL;
+    waterMesh.position.set(0, WATER_LEVEL, trail ? trail.trailLength * 0.5 : 0);
     waterMesh.receiveShadow = true;
     this.scene.add(waterMesh);
 
@@ -504,15 +867,24 @@ export class WildScene {
     const rocks = createRocksInstanced(sim, this.mats.rockMaterial);
     if (rocks) this.scene.add(rocks);
 
-    this.weatherPoints = createWeatherParticles(sim.weather);
-    if (this.weatherPoints) this.scene.add(this.weatherPoints);
+    const activeWeather: WeatherId =
+      sim.mode === 'jungle_expedition' && sim.weather === 'clear' ? 'rain' : sim.weather;
+    this.weatherPoints = createWeatherParticles(activeWeather);
+    if (this.weatherPoints) {
+      if (sim.mode === 'jungle_expedition') this.weatherPoints.visible = false;
+      this.scene.add(this.weatherPoints);
+    }
 
-    this.playerRig = buildCharacterRig(sim.animalId, this.mats.snowLeopardFur, this.activeSkin);
-    const growthMult =
-      sim.animalId === 'ranger'
-        ? 1.0
-        : getGrowthStageFromRunXp(sim.xpEarned).scaleFactor;
-    this.playerRig.root.scale.setScalar(ANIMALS[sim.animalId].scale * growthMult);
+    if (sim.mode === 'jungle_expedition') {
+      this.playerRig = buildVehicleRig(sim.vehicleId, true);
+    } else {
+      this.playerRig = buildCharacterRig(sim.animalId, this.mats.snowLeopardFur, this.activeSkin);
+      const growthMult =
+        sim.animalId === 'ranger'
+          ? 1.0
+          : getGrowthStageFromRunXp(sim.xpEarned).scaleFactor;
+      this.playerRig.root.scale.setScalar(ANIMALS[sim.animalId].scale * growthMult);
+    }
     this.playerRig.root.position.set(sim.playerX, sim.playerY, sim.playerZ);
     this.playerRig.root.rotation.y = sim.playerHeading;
     if (flythroughMode) this.playerRig.root.visible = false;
@@ -532,6 +904,9 @@ export class WildScene {
   private populateDynamicEntities(): void {
     for (const npc of this.sim.layout.npcs) {
       const rig = buildNpcRig(npc.kind, npc.species, this.mats.snowLeopardFur);
+      if (npc.isGolden) {
+        applyGoldenVariantTint(rig);
+      }
       rig.root.position.set(npc.x, npc.y, npc.z);
       rig.root.rotation.y = npc.heading;
       let cage: THREE.Group | undefined;
@@ -541,6 +916,62 @@ export class WildScene {
       }
       this.scene.add(rig.root);
       this.npcRigs.set(npc.id, { rig, cage });
+    }
+
+    const trail = this.sim.layout.terrain.expeditionTrail;
+    if (trail) {
+      for (const haz of trail.hazards) {
+        if (
+          haz.kind === 'fallen_log' ||
+          haz.kind === 'fallen_tree' ||
+          haz.kind === 'river_log' ||
+          haz.kind === 'debris' ||
+          haz.kind === 'rock' ||
+          haz.kind === 'rockslide' ||
+          haz.kind === 'mud_patch' ||
+          haz.kind === 'sharp_turn'
+        ) {
+          const mesh = buildHazardMesh(haz);
+          this.scene.add(mesh);
+          this.hazardMeshes.set(haz.id, mesh);
+        }
+      }
+      for (const ramp of trail.ramps) {
+        this.scene.add(buildRampMesh(ramp));
+      }
+      for (const pad of trail.boostPads) {
+        this.scene.add(buildBoostPadMesh(pad));
+      }
+      for (const p of trail.pickups) {
+        const mesh = buildExpeditionPickupMesh(p.kind);
+        mesh.position.set(p.x, p.y, p.z);
+        this.scene.add(mesh);
+        this.pickupMeshes.set(p.id, mesh);
+      }
+      for (const truck of trail.poacherTrucks) {
+        const rig = buildVehicleRig('poacher_truck', false);
+        rig.root.position.set(truck.x, truck.y, truck.z);
+        rig.root.rotation.y = truck.heading;
+        this.scene.add(rig.root);
+        this.poacherTruckRigs.set(truck.id, rig);
+      }
+
+      // Pooled trail dust / splash / crash burst particles
+      const dustGeo = new THREE.BufferGeometry();
+      const dustPos = new Float32Array(96 * 3);
+      for (let i = 0; i < 96; i++) {
+        dustPos[i * 3 + 1] = -999;
+      }
+      dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+      const dustMat = new THREE.PointsMaterial({
+        color: this.sim.biomeId === 'indus_river' ? '#e0f2fe' : '#e7d3b0',
+        size: 0.42,
+        transparent: true,
+        opacity: 0.72,
+      });
+      this.trailDustPoints = new THREE.Points(dustGeo, dustMat);
+      this.trailDustPoints.frustumCulled = false;
+      this.scene.add(this.trailDustPoints);
     }
 
     const orbGeo = new THREE.OctahedronGeometry(0.65, 0);
@@ -627,12 +1058,12 @@ export class WildScene {
   }
 
   private snapCameraToPlayer(): void {
-    const dist = this.sim.mode === 'photo_safari' ? 7.5 : 11.5;
+    const dist = this.sim.mode === 'jungle_expedition' ? 7.4 : 11.5;
     this.cameraDist = dist;
     const x = this.sim.playerX - Math.sin(this.cameraYaw) * dist;
     const z = this.sim.playerZ - Math.cos(this.cameraYaw) * dist;
-    this.camera.position.set(x, this.sim.playerY + 4.8, z);
-    this.currentLookAt.set(this.sim.playerX, this.sim.playerY + 1.2, this.sim.playerZ);
+    this.camera.position.set(x, this.sim.playerY + (this.sim.mode === 'jungle_expedition' ? 3.8 : 4.8), z);
+    this.currentLookAt.set(this.sim.playerX, this.sim.playerY + 1.35, this.sim.playerZ);
     this.camera.lookAt(this.currentLookAt);
   }
 
@@ -642,7 +1073,16 @@ export class WildScene {
     this.touchSprint = sprint;
   }
 
+  public setVehicleBrake(braking: boolean): void {
+    this.touchBrake = braking;
+  }
+
   public triggerAction(): void {
+    if (this.sim.mode === 'jungle_expedition') {
+      this.sim.snapPhotoManual();
+      this.callbacks.onSnapshot(this.sim.getSnapshot());
+      return;
+    }
     this.pendingAction = true;
   }
 
@@ -654,6 +1094,13 @@ export class WildScene {
     this.pendingCall = true;
   }
 
+  public triggerVehicleJump(): void {
+    if (this.sim.mode === 'jungle_expedition') {
+      this.sim.triggerVehicleJump();
+      this.callbacks.onSnapshot(this.sim.getSnapshot());
+    }
+  }
+
   public setRangerTool(tool: RangerToolId): void {
     this.sim.setEquippedTool(tool);
     this.callbacks.onSnapshot(this.sim.getSnapshot());
@@ -662,13 +1109,14 @@ export class WildScene {
   public toggleOpticZoom(): void {
     if (this.sim.mode === 'ranger_patrol') {
       this.sim.toggleBinocularsZoom();
-    } else if (this.sim.mode === 'photo_safari') {
+    } else if (this.sim.mode === 'jungle_expedition') {
       this.sim.toggleTelephotoZoom();
     }
     this.callbacks.onSnapshot(this.sim.getSnapshot());
   }
 
   public rebuildPlayerModel(skin?: SkinSpec): void {
+    if (this.sim.mode === 'jungle_expedition') return;
     if (skin) this.activeSkin = skin;
     this.scene.remove(this.playerRig.root);
     this.playerRig = buildCharacterRig(
@@ -696,6 +1144,9 @@ export class WildScene {
     }
     if ((e.code === 'KeyE' || e.code === 'KeyC') && !e.repeat) {
       this.pendingCall = true;
+    }
+    if (e.code === 'KeyJ' && !e.repeat && this.sim.mode === 'jungle_expedition') {
+      this.pendingJump = true;
     }
     if (this.sim.mode === 'ranger_patrol' && this.sim.phase === 'playing' && !e.repeat) {
       if (e.code === 'Digit1') {
@@ -797,18 +1248,29 @@ export class WildScene {
 
     const sprint =
       this.touchSprint || Boolean(this.heldKeys['ShiftLeft'] || this.heldKeys['ShiftRight']);
+    const brake =
+      this.sim.mode === 'jungle_expedition'
+        ? this.touchBrake || Boolean(this.heldKeys['Space'])
+        : false;
     const actionPressed = this.pendingAction;
     const secondaryPressed = this.pendingSecondary;
     const callPressed = this.pendingCall;
+    const jumpPressed = this.pendingJump;
     this.pendingAction = false;
     this.pendingSecondary = false;
     this.pendingCall = false;
+    this.pendingJump = false;
+
+    const clampedX = THREE.MathUtils.clamp(moveX, -1, 1);
+    this.lastSteerInput = clampedX;
 
     return {
-      moveX: THREE.MathUtils.clamp(moveX, -1, 1),
+      moveX: clampedX,
       moveZ: THREE.MathUtils.clamp(moveZ, -1, 1),
       cameraYaw: this.cameraYaw,
       sprint,
+      brake,
+      jumpPressed,
       actionPressed,
       secondaryPressed,
       callPressed,
@@ -819,29 +1281,197 @@ export class WildScene {
     this.animPhase += dt;
     this.mats.updateWaterTime(this.animPhase);
 
-    // Sync Player position, growth scale & hurt flash
-    const growthMult =
-      this.sim.animalId === 'ranger'
-        ? 1.0
-        : getGrowthStageFromRunXp(this.sim.xpEarned).scaleFactor;
-    const targetScale = ANIMALS[this.sim.animalId].scale * growthMult;
-    const currentScale = this.playerRig.root.scale.x;
-    this.playerRig.root.scale.setScalar(
-      THREE.MathUtils.lerp(currentScale, targetScale, Math.min(1, 5 * dt)),
-    );
+    if (this.sim.mode === 'jungle_expedition') {
+      // Keep sky dome & distant mountain ring tracking along the 2km route
+      this.skyDomeMesh.position.set(this.sim.playerX, 0, this.sim.playerZ);
+      this.mountainRingMesh.position.set(this.sim.playerX * 0.4, 0, this.sim.playerZ * 0.85);
 
-    this.playerRig.root.position.set(this.sim.playerX, this.sim.playerY, this.sim.playerZ);
-    this.playerRig.root.rotation.y = this.sim.playerHeading;
-    setRigHurtFlash(this.playerRig, this.sim.playerHurtTimer > 0);
-    animateActorRig(
-      this.playerRig,
-      this.sim.playerGait,
-      this.animPhase,
-      this.sim.animalId === 'ranger',
-      false,
-      this.sim.animalId,
-      this.sim.secondaryActiveTimer > 0,
-    );
+      this.playerRig.root.position.set(this.sim.playerX, this.sim.playerY, this.sim.playerZ);
+      this.playerRig.root.rotation.y = this.sim.playerHeading;
+      setRigHurtFlash(this.playerRig, this.sim.playerHurtTimer > 0);
+      animateVehicleRig(
+        this.playerRig,
+        this.sim.playerSpeed,
+        dt,
+        this.lastSteerInput,
+        this.sim.headlightsOn,
+        this.sim.crashTimer,
+        this.sim.crashDirection,
+        this.sim.isAirborne,
+        this.animPhase,
+        this.sim.vehicleFlipped,
+      );
+
+      // Update pooled trail dust & rock-crash debris burst
+      if (this.trailDustPoints) {
+        const pos = this.trailDustPoints.geometry.attributes.position as THREE.BufferAttribute;
+        const spawnDust = (vx: number, vy: number, vz: number, life: number, ox = 0, oz = 0) => {
+          const idx = this.dustCursor;
+          this.dustCursor = (this.dustCursor + 1) % 96;
+          pos.setXYZ(idx, this.sim.playerX + ox, this.sim.playerY + 0.35, this.sim.playerZ + oz);
+          this.dustVel[idx * 3] = vx;
+          this.dustVel[idx * 3 + 1] = vy;
+          this.dustVel[idx * 3 + 2] = vz;
+          this.dustLife[idx] = life;
+        };
+
+        if (this.sim.crashTimer > 0 && !this.dustBurstDone) {
+          this.dustBurstDone = true;
+          for (let k = 0; k < 18; k++) {
+            const ang = (k / 18) * Math.PI * 2;
+            spawnDust(Math.cos(ang) * 5.2, 3.2 + (k % 3) * 1.4, Math.sin(ang) * 5.2, 0.75);
+          }
+        } else if (this.sim.crashTimer <= 0) {
+          this.dustBurstDone = false;
+          if (Math.abs(this.sim.playerSpeed) > 4.5 && !this.sim.isAirborne) {
+            const backX = -Math.sin(this.sim.playerHeading) * 1.5;
+            const backZ = -Math.cos(this.sim.playerHeading) * 1.5;
+            spawnDust(
+              (Math.random() - 0.5) * 1.4,
+              1.1 + Math.random() * 0.8,
+              (Math.random() - 0.5) * 1.4,
+              0.42,
+              backX + (Math.random() - 0.5) * 0.9,
+              backZ,
+            );
+          }
+        }
+
+        for (let i = 0; i < 96; i++) {
+          if (this.dustLife[i] > 0) {
+            this.dustLife[i] -= dt;
+            pos.setXYZ(
+              i,
+              pos.getX(i) + this.dustVel[i * 3] * dt,
+              pos.getY(i) + this.dustVel[i * 3 + 1] * dt,
+              pos.getZ(i) + this.dustVel[i * 3 + 2] * dt,
+            );
+            this.dustVel[i * 3 + 1] -= 5.8 * dt;
+          } else {
+            pos.setY(i, -999);
+          }
+        }
+        pos.needsUpdate = true;
+      }
+
+      // Dynamic Night & Storm atmosphere
+      const biome = BIOMES[this.sim.biomeId];
+      const targetBg = this.sim.isNightSection
+        ? _color.set('#081022')
+        : this.sim.isStormSection
+          ? _color.set('#334155')
+          : _color.set(biome.skyHorizon);
+      (this.scene.background as THREE.Color).lerp(targetBg, Math.min(1, 2.5 * dt));
+
+      const targetFogCol = this.sim.isNightSection
+        ? new THREE.Color('#091326')
+        : this.sim.isStormSection
+          ? new THREE.Color('#475569')
+          : this.baseFogColor;
+      this.fogRef.color.lerp(targetFogCol, Math.min(1, 2.5 * dt));
+
+      const targetFogDens = this.sim.isStormSection
+        ? Math.max(this.baseFogDensity * 2.8, 0.014)
+        : this.sim.isNightSection
+          ? Math.max(this.baseFogDensity * 1.9, 0.0085)
+          : this.baseFogDensity;
+      this.fogRef.density = THREE.MathUtils.lerp(this.fogRef.density, targetFogDens, Math.min(1, 2.5 * dt));
+
+      const targetSun = this.sim.isNightSection
+        ? this.baseSunIntensity * 0.22
+        : this.sim.isStormSection
+          ? this.baseSunIntensity * 0.55
+          : this.baseSunIntensity;
+      this.keyLight.intensity = THREE.MathUtils.lerp(this.keyLight.intensity, targetSun, Math.min(1, 2.5 * dt));
+      this.hemiLight.intensity = THREE.MathUtils.lerp(
+        this.hemiLight.intensity,
+        this.sim.isNightSection ? this.baseHemiIntensity * 0.35 : this.baseHemiIntensity,
+        Math.min(1, 2.5 * dt),
+      );
+
+      if (this.weatherPoints) {
+        this.weatherPoints.visible = this.sim.isStormSection || this.sim.weather !== 'clear';
+      }
+
+      const trail = this.sim.layout.terrain.expeditionTrail;
+      if (trail) {
+        // Sync dynamic obstacles (fallen trees, drifting river logs, debris) spawned along the fixed track
+        const activeHazardIds = new Set<string>();
+        for (const haz of trail.hazards) {
+          activeHazardIds.add(haz.id);
+          if (
+            haz.kind === 'fallen_log' ||
+            haz.kind === 'fallen_tree' ||
+            haz.kind === 'river_log' ||
+            haz.kind === 'debris' ||
+            haz.kind === 'rock' ||
+            haz.kind === 'rockslide' ||
+            haz.kind === 'mud_patch' ||
+            haz.kind === 'sharp_turn'
+          ) {
+            let hMesh = this.hazardMeshes.get(haz.id);
+            if (!hMesh) {
+              hMesh = buildHazardMesh(haz);
+              this.scene.add(hMesh);
+              this.hazardMeshes.set(haz.id, hMesh);
+            }
+            if (haz.isDynamic) {
+              const waterBob =
+                haz.kind === 'river_log' ? Math.sin(this.animPhase * 4.2 + haz.z) * 0.08 : 0;
+              hMesh.position.set(haz.x, haz.y + (haz.dropOffsetY ?? 0) + waterBob, haz.z);
+              hMesh.rotation.y = haz.heading;
+            }
+          }
+        }
+        for (const [id, mesh] of this.hazardMeshes.entries()) {
+          if (!activeHazardIds.has(id)) {
+            this.scene.remove(mesh);
+            this.hazardMeshes.delete(id);
+          }
+        }
+
+        for (const p of trail.pickups) {
+          const mesh = this.pickupMeshes.get(p.id);
+          if (!mesh) continue;
+          mesh.visible = !p.collected;
+          if (!p.collected) {
+            mesh.rotation.y += dt * 1.9;
+            mesh.position.y = p.y + Math.sin(this.animPhase * 3 + p.z) * 0.14;
+          }
+        }
+        for (const truck of trail.poacherTrucks) {
+          const trig = this.poacherTruckRigs.get(truck.id);
+          if (!trig) continue;
+          trig.root.position.set(truck.x, truck.y, truck.z);
+          trig.root.rotation.y = truck.heading;
+          animateVehicleRig(trig, truck.speed * truck.direction, dt, 0, this.sim.isNightSection);
+        }
+      }
+    } else {
+      // Sync Player position, growth scale & hurt flash
+      const growthMult =
+        this.sim.animalId === 'ranger'
+          ? 1.0
+          : getGrowthStageFromRunXp(this.sim.xpEarned).scaleFactor;
+      const targetScale = ANIMALS[this.sim.animalId].scale * growthMult;
+      const currentScale = this.playerRig.root.scale.x;
+      this.playerRig.root.scale.setScalar(
+        THREE.MathUtils.lerp(currentScale, targetScale, Math.min(1, 5 * dt)),
+      );
+
+      this.playerRig.root.position.set(this.sim.playerX, this.sim.playerY, this.sim.playerZ);
+      this.playerRig.root.rotation.y = this.sim.playerHeading;
+      setRigHurtFlash(this.playerRig, this.sim.playerHurtTimer > 0);
+      animateActorRig(
+        this.playerRig,
+        this.sim.playerGait,
+        this.animPhase,
+        this.sim.animalId === 'ranger',
+        false,
+        this.sim.animalId,
+        this.sim.secondaryActiveTimer > 0,
+      );
+    }
 
     // Sync Co-op Teammates
     for (const entry of this.peerRigs.values()) {
@@ -991,23 +1621,33 @@ export class WildScene {
     const isRangerCam =
       this.sim.mode === 'ranger_patrol' && this.sim.equippedTool === 'camera';
     const isTelephoto =
-      this.sim.mode === 'photo_safari' && this.sim.telephotoZoomed;
+      this.sim.mode === 'jungle_expedition' && this.sim.telephotoZoomed;
 
-    const targetFov = isBinocularsScope ? 24 : isTelephoto ? 30 : isRangerCam ? 42 : 58;
+    const speedFovBoost =
+      this.sim.mode === 'jungle_expedition'
+        ? Math.min(10, Math.abs(this.sim.playerSpeed) * 0.28) + (this.sim.boostTimer > 0 ? 5 : 0)
+        : 0;
+    const targetFov = isBinocularsScope
+      ? 24
+      : isTelephoto
+        ? 32
+        : isRangerCam
+          ? 42
+          : 58 + speedFovBoost;
     if (Math.abs(this.camera.fov - targetFov) > 0.08) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, 9 * dt));
       this.camera.updateProjectionMatrix();
     }
 
-    const eyeScope = isBinocularsScope || isTelephoto;
+    const eyeScope = isBinocularsScope;
     this.playerRig.root.visible = !this.flythroughMode && !eyeScope;
 
-    if (!this.isDragging && this.sim.playerSpeed > 1.2) {
+    if (!this.isDragging && Math.abs(this.sim.playerSpeed) > 1.2) {
       const diff = Math.atan2(
         Math.sin(this.sim.playerHeading - this.cameraYaw),
         Math.cos(this.sim.playerHeading - this.cameraYaw),
       );
-      this.cameraYaw += diff * Math.min(1, 2.2 * dt);
+      this.cameraYaw += diff * Math.min(1, (this.sim.mode === 'jungle_expedition' ? 4.2 : 2.2) * dt);
     }
 
     const dampFactor = 1 - Math.exp(-10 * dt);
@@ -1030,13 +1670,23 @@ export class WildScene {
       return;
     }
 
-    const activeDist = isRangerCam ? Math.min(this.cameraDist, 6.2) : this.cameraDist;
+    const activeDist = isRangerCam
+      ? Math.min(this.cameraDist, 6.2)
+      : isTelephoto
+        ? 4.2
+        : this.cameraDist;
     const horizDist = Math.cos(this.cameraPitch) * activeDist;
-    const vertOffset = Math.sin(this.cameraPitch) * activeDist + 1.8;
+    const vertOffset =
+      Math.sin(this.cameraPitch) * activeDist + (this.sim.mode === 'jungle_expedition' ? 1.75 : 1.8);
+    const shakeScale = this.sim.vehicleFlipped ? 0.45 : 0.28;
+    const crashShakeX =
+      this.sim.crashTimer > 0 ? Math.sin(this.animPhase * 45) * shakeScale * this.sim.crashTimer : 0;
+    const crashShakeY =
+      this.sim.crashTimer > 0 ? Math.cos(this.animPhase * 38) * (shakeScale * 0.72) * this.sim.crashTimer : 0;
 
     this.targetCamPos.set(
-      this.sim.playerX - Math.sin(this.cameraYaw) * horizDist,
-      this.sim.playerY + vertOffset,
+      this.sim.playerX - Math.sin(this.cameraYaw) * horizDist + crashShakeX,
+      this.sim.playerY + vertOffset + crashShakeY,
       this.sim.playerZ - Math.cos(this.cameraYaw) * horizDist,
     );
 
@@ -1052,10 +1702,10 @@ export class WildScene {
     this.camera.position.lerp(this.targetCamPos, dampFactor);
 
     const lookAhead =
-      this.sim.mode === 'photo_safari' || isRangerCam ? 6.0 : 2.2;
+      this.sim.mode === 'jungle_expedition' || isRangerCam ? 7.5 : 2.2;
     this.targetLookAt.set(
       this.sim.playerX + Math.sin(this.cameraYaw) * lookAhead,
-      this.sim.playerY + (this.sim.mode === 'photo_safari' || isRangerCam ? 1.55 : 1.15),
+      this.sim.playerY + (this.sim.mode === 'jungle_expedition' || isRangerCam ? 1.5 : 1.15),
       this.sim.playerZ + Math.cos(this.cameraYaw) * lookAhead,
     );
     this.currentLookAt.lerp(this.targetLookAt, dampFactor);

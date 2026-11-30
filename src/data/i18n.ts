@@ -85,7 +85,7 @@ export const COPY = {
     modes: {
       wild_life: 'Wild Life',
       ranger_patrol: 'Ranger Patrol',
-      photo_safari: 'Photo Safari',
+      jungle_expedition: 'Jungle Expedition',
     },
     seasons: {
       spring: 'Spring',
@@ -137,7 +137,7 @@ export const COPY = {
     modes: {
       wild_life: 'جنگلی حیات',
       ranger_patrol: 'رینجر گشت',
-      photo_safari: 'فوٹو سفاری',
+      jungle_expedition: 'جنگل ایکسپیڈیشن',
     },
     seasons: {
       spring: 'بہار',

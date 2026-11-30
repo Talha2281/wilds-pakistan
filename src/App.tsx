@@ -3,6 +3,7 @@ import { AuthModal } from './components/AuthModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { AuthAccount, loadActiveAccount } from './data/auth';
 import { useLanguage } from './data/i18n';
+import { normalizeGameMode } from './data/records';
 import { GamePage } from './pages/GamePage';
 import { LandingPage } from './pages/LandingPage';
 import { GameMode } from './types/game';
@@ -15,7 +16,7 @@ function getInitialPresetMode(): GameMode {
   try {
     const params = new URLSearchParams(window.location.search);
     const m = params.get('mode');
-    if (m === 'wild_life' || m === 'ranger_patrol' || m === 'photo_safari') return m;
+    if (m) return normalizeGameMode(m);
   } catch {
     // ignore
   }
