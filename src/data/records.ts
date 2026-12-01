@@ -173,7 +173,7 @@ drop policy if exists "Anyone can submit leaderboard score" on public.leaderboar
 create policy "Anyone can submit leaderboard score"
   on public.leaderboard_entries
   for insert
-  with check (score >= 0 and char_length(player_name) <= 32);
+  with check (score between 0 and 250000 and char_length(player_name) between 1 and 32 and char_length(summary) <= 400 and elapsed_sec between 0 and 7200 and mode in ('survive', 'ranger', 'jungle_expedition', 'photo_safari', 'wild_life', 'ranger_patrol'));
 
 create table if not exists public.player_accounts (
   id text primary key,
@@ -203,11 +203,7 @@ create table if not exists public.player_profiles (
 create index if not exists idx_player_profiles_email on public.player_profiles (email);
 alter table public.player_profiles enable row level security;
 drop policy if exists "Anyone can read ranger profiles" on public.player_profiles;
-create policy "Anyone can read ranger profiles" on public.player_profiles for select using (true);
 drop policy if exists "Players can insert own profile" on public.player_profiles;
-create policy "Players can insert own profile" on public.player_profiles for insert with check (char_length(ranger_name) <= 36 and xp >= 0);
-drop policy if exists "Players can update profile" on public.player_profiles;
-create policy "Players can update profile" on public.player_profiles for update using (true) with check (char_length(ranger_name) <= 36 and xp >= 0);
 
 create or replace function public.register_player(
   p_email text,
@@ -278,11 +274,11 @@ set search_path = public
 as $$
 begin
   update public.player_accounts
-  set xp = greatest(xp, greatest(0, coalesce(p_xp, 0))), equipped_skins = coalesce(p_skins, equipped_skins), updated_at = now()
+  set xp = greatest(xp, least(greatest(0, coalesce(p_xp, 0)), xp + 3000)), equipped_skins = coalesce(p_skins, equipped_skins), updated_at = now()
   where id = p_id and email = lower(trim(coalesce(p_email, '')));
   update public.player_profiles
-  set xp = greatest(xp, greatest(0, coalesce(p_xp, 0))), equipped_skins = coalesce(p_skins, equipped_skins), updated_at = now()
-  where id = p_id;
+  set xp = greatest(xp, least(greatest(0, coalesce(p_xp, 0)), xp + 3000)), equipped_skins = coalesce(p_skins, equipped_skins), updated_at = now()
+  where id = p_id and email = lower(trim(coalesce(p_email, '')));
 end;
 $$;
 
@@ -311,7 +307,6 @@ create table if not exists public.player_feedback (
 create index if not exists idx_player_feedback_created on public.player_feedback (created_at desc);
 alter table public.player_feedback enable row level security;
 drop policy if exists "Anyone can read feedback summaries" on public.player_feedback;
-create policy "Anyone can read feedback summaries" on public.player_feedback for select using (true);
 drop policy if exists "Anyone can submit post-game feedback" on public.player_feedback;
 create policy "Anyone can submit post-game feedback" on public.player_feedback for insert with check (rating >= 1 and rating <= 5 and char_length(comment) <= 1200);`;
 

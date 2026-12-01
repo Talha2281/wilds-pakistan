@@ -157,16 +157,39 @@ export function LandingPage({ account, onOpenAuth, onNavigateGame }: LandingPage
 
   useEffect(() => {
     let active = true;
-    fetchSharedLeaderboard(boardScope, boardFilter, 8).then((res) => {
-      if (!active) return;
-      setLeaderboard(res.records);
-      setBoardSource(res.source);
-      setBoardNote(res.supabaseNote || '');
+    const load = () =>
+      fetchSharedLeaderboard(boardScope, boardFilter, 8).then((res) => {
+        if (!active) return;
+        setLeaderboard(res.records);
+        setBoardSource(res.source);
+        setBoardNote(res.supabaseNote || '');
+      });
+    void load();
+    // Keep the shared board fresh: every 30 s, and whenever the player comes back to the tab.
+    const timer = window.setInterval(() => void load(), 30000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, [boardScope, boardFilter]);
+
+  // Verify the database once on load so the status banner is correct without pressing anything.
+  useEffect(() => {
+    let active = true;
+    verifyAndSyncSupabase().then((res) => {
+      if (active) setSbStatus(res);
     });
     return () => {
       active = false;
     };
-  }, [boardScope, boardFilter]);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -812,10 +835,10 @@ export function LandingPage({ account, onOpenAuth, onNavigateGame }: LandingPage
                 <div>
                   <div className="font-bold">
                     {boardSource === 'supabase' || sbStatus?.connected
-                      ? 'Supabase Connected & Saving Live (public.leaderboard_entries)'
+                      ? 'Global leaderboard live - scores from rangers everywhere'
                       : sbStatus?.configured
-                        ? 'Supabase Credentials Found — Waiting for public.leaderboard_entries Table'
-                        : 'Local & Server Storage Active'}
+                        ? 'Global leaderboard is being set up — showing scores from this device'
+                        : 'Showing scores from this device'}
                   </div>
                   <p className="mt-0.5 text-[11px] opacity-90">
                     {sbStatus?.note ||
@@ -826,7 +849,8 @@ export function LandingPage({ account, onOpenAuth, onNavigateGame }: LandingPage
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {!(boardSource === 'supabase' || sbStatus?.connected) && (
+                {!(boardSource === 'supabase' || sbStatus?.connected) &&
+                  new URLSearchParams(window.location.search).has('admin') && (
                   <button
                     type="button"
                     onClick={handleCopySchema}
