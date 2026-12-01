@@ -82,9 +82,7 @@ export function AuthModal({
           <div>
             <h2 className="text-lg font-bold text-white">Ranger Account</h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              {isSupabaseConfigured
-                ? 'Optional free account — saved in Supabase with no confirmation emails.'
-                : 'Optional local profile — saves encrypted in this browser while playing.'}
+              Optional free account - keep your coins, XP and unlocks safe.
             </p>
           </div>
           {allowClose && (
@@ -118,11 +116,7 @@ export function AuthModal({
               <div className="mt-3 flex flex-wrap gap-2 text-[11px]">
                 <span className="inline-flex items-center gap-1 rounded-lg bg-slate-950/80 px-2.5 py-1 text-emerald-300">
                   <Database className="h-3 w-3" />
-                  {account.syncedToDb
-                    ? 'Saved in Supabase PostgreSQL'
-                    : account.provider === 'server'
-                      ? 'Saved on Game Server'
-                      : 'Encrypted Device Vault'}
+                  {account.syncedToDb ? 'Progress saved online' : 'Progress saved on this device'}
                 </span>
                 <span className="inline-flex items-center gap-1 rounded-lg bg-slate-950/80 px-2.5 py-1 text-amber-300">
                   <ShieldCheck className="h-3 w-3" />
@@ -267,22 +261,6 @@ export function AuthModal({
                     : 'Sign In & Enter Wilderness'}
               </button>
             </form>
-
-            <div className="rounded-xl border border-white/10 bg-slate-950/70 px-3 py-2 text-[11px] text-slate-400">
-              <strong className="text-slate-200">Where login is saved:</strong>{' '}
-              {isSupabaseConfigured ? (
-                <>
-                  Encrypted password &amp; XP profile sync to{' '}
-                  <span className="text-emerald-300">Supabase PostgreSQL</span> (
-                  <code className="text-slate-300">player_accounts</code>) with no confirmation emails.
-                </>
-              ) : (
-                <>
-                  Supabase keys are not configured in this build, so credentials &amp; progress stay encrypted in your{' '}
-                  <span className="text-amber-300">browser storage</span> on this device.
-                </>
-              )}
-            </div>
 
             {onPlayAsGuest && (
               <button

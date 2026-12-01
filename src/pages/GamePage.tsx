@@ -1452,7 +1452,7 @@ export function GamePage({
                     ? daily.goalText
                     : mode === 'jungle_expedition'
                       ? '3–5 min winding trail · Dodge hazards & poacher trucks · Snap wildlife for stars & upgrades.'
-                      : '1–2 minute rounds · New missions each round · Shared Supabase Hall of Rangers.'}
+                      : '1–2 minute rounds · New missions each round · Compete on the Hall of Rangers.'}
                 </div>
               </div>
               <button
@@ -2666,21 +2666,6 @@ export function GamePage({
               </button>
             )}
 
-            {lastSaveStatus && (
-              <div
-                className={`mt-3 rounded-lg border px-3 py-1.5 text-[11px] font-medium ${
-                  lastSaveStatus.savedToSupabase
-                    ? 'border-emerald-400/35 bg-emerald-950/40 text-emerald-200'
-                    : 'border-amber-400/35 bg-amber-950/35 text-amber-200'
-                }`}
-              >
-                {lastSaveStatus.savedToSupabase
-                  ? 'Saved to Supabase Global Leaderboard & Local Records ✓'
-                  : lastSaveStatus.savedToServer
-                    ? `Saved to Server & Browser (${lastSaveStatus.note || 'Run supabase/schema.sql in Supabase'})`
-                    : 'Saved to Browser LocalStorage (Offline mode)'}
-              </div>
-            )}
 
             <div className="mt-4 space-y-2.5">
               {snap.mode === 'jungle_expedition' ? (
@@ -2753,7 +2738,7 @@ export function GamePage({
                 className="flex w-full items-center justify-center gap-2 rounded-xl border border-sky-400/35 bg-sky-500/10 py-2 text-xs font-semibold text-sky-200 hover:bg-sky-500/20"
               >
                 <MessageSquarePlus className="h-4 w-4" />
-                Give Feedback &amp; Sync to Google Sheet
+                Give Feedback
               </button>
             </div>
           </div>
@@ -2838,21 +2823,6 @@ export function GamePage({
                 Save Your Coins &amp; Progress — Create Free Account
               </button>
             )}
-            {lastSaveStatus && (
-              <div
-                className={`mt-3 rounded-lg border px-3 py-1.5 text-[11px] font-medium ${
-                  lastSaveStatus.savedToSupabase
-                    ? 'border-emerald-400/35 bg-emerald-950/40 text-emerald-200'
-                    : 'border-amber-400/35 bg-amber-950/35 text-amber-200'
-                }`}
-              >
-                {lastSaveStatus.savedToSupabase
-                  ? 'Saved to Supabase Global Leaderboard ✓'
-                  : lastSaveStatus.savedToServer
-                    ? `Saved to Server & Browser (${lastSaveStatus.note || 'Run supabase/schema.sql'})`
-                    : 'Saved to Browser LocalStorage'}
-              </div>
-            )}
             <div className="mt-6 grid grid-cols-2 gap-2.5">
               <button
                 type="button"
@@ -2877,7 +2847,7 @@ export function GamePage({
               className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-xl border border-sky-400/35 bg-sky-500/10 py-2 text-xs font-semibold text-sky-200 hover:bg-sky-500/20"
             >
               <MessageSquarePlus className="h-4 w-4" />
-              Give Feedback &amp; Sync to Google Sheet
+              Give Feedback
             </button>
           </div>
         </div>

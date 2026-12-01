@@ -80,7 +80,7 @@ export const LANDING_FAQS = [
   },
   {
     q: 'How do records and the Hall of Rangers leaderboard work?',
-    a: 'Every run saves locally and syncs to the shared Hall of Rangers (All-Time, Daily, and Weekly boards via Supabase PostgreSQL or live server when connected).',
+    a: 'Every run is saved and appears on the shared Hall of Rangers, with All-Time, Daily and Weekly boards.',
   },
   {
     q: 'How does Jungle Expedition vehicle driving & photography work?',
@@ -88,7 +88,7 @@ export const LANDING_FAQS = [
   },
   {
     q: 'Do I need an account to play?',
-    a: 'No sign-up is required to start playing—jump straight in as a Guest! When you earn a score or coins, you can optionally create a free Ranger profile (saved in Supabase when configured, or locally in your browser) and submit feedback.',
+    a: 'No sign-up is required to start playing—jump straight in as a Guest! When you earn a score or coins, you can optionally create a free Ranger profile (saved online so you can keep it across devices) and submit feedback.',
   },
 ];
 
@@ -762,11 +762,9 @@ export function LandingPage({ account, onOpenAuth, onNavigateGame }: LandingPage
                 <div>
                   <h2 className="text-2xl font-bold text-white">{t.hallOfRangers}</h2>
                   <p className="text-xs text-slate-400">
-                    {boardSource === 'supabase'
-                      ? 'Connected to Supabase Global Leaderboard (All-Time · Daily · Weekly)'
-                      : boardSource === 'server'
-                        ? boardNote || 'Synced with Live Server (Run supabase/schema.sql to enable Supabase table)'
-                        : 'Local Device Records (Supabase ready)'}
+                    {boardSource === 'local'
+                      ? 'Showing scores from this device'
+                      : 'Rangers worldwide · All-Time · Daily · Weekly'}
                   </p>
                 </div>
               </div>
@@ -816,7 +814,8 @@ export function LandingPage({ account, onOpenAuth, onNavigateGame }: LandingPage
               </div>
             </div>
 
-            {/* Live Supabase Connection Verification Banner */}
+            {/* Owner-only database status (add ?admin to the address) */}
+            {new URLSearchParams(window.location.search).has('admin') && (
             <div
               className={`mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs ${
                 boardSource === 'supabase' || sbStatus?.connected
@@ -880,6 +879,7 @@ export function LandingPage({ account, onOpenAuth, onNavigateGame }: LandingPage
                 </button>
               </div>
             </div>
+            )}
 
             <div className="mt-6 overflow-x-auto">
               {leaderboard.length === 0 ? (
@@ -966,7 +966,7 @@ export function LandingPage({ account, onOpenAuth, onNavigateGame }: LandingPage
               <div className="rounded-2xl border border-white/10 bg-slate-950/75 p-4">
                 <div className="text-xs font-bold text-teal-300 uppercase">Free Cloud Accounts</div>
                 <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
-                  100% free browser WebGL play (no downloads required), English &amp; Urdu toggle, offline PWA install, Supabase Auth &amp; Leaderboards, and Google Sheets feedback sync.
+                  100% free browser WebGL play (no downloads required), English &amp; Urdu toggle, offline PWA install, free player accounts, global leaderboards, and in-game feedback.
                 </p>
               </div>
             </div>

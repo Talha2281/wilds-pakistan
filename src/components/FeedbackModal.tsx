@@ -130,30 +130,6 @@ export function FeedbackModal({
                 <CheckCircle2 className="h-5 w-5" />
                 <span>Thank you! Your feedback has been recorded.</span>
               </div>
-              <div className="mt-2 space-y-1 text-xs text-slate-200">
-                <div>
-                  • Database:{' '}
-                  <span className="font-semibold text-emerald-300">
-                    {submitted.savedToSupabase
-                      ? 'Saved to Supabase PostgreSQL ✓'
-                      : submitted.savedToServer
-                        ? 'Saved to Wild Pakistan Server ✓'
-                        : 'Saved in Browser Storage ✓'}
-                  </span>
-                </div>
-                <div>
-                  • Google Sheets:{' '}
-                  <span
-                    className={`font-semibold ${
-                      submitted.savedToGoogleSheet ? 'text-emerald-300' : 'text-amber-300'
-                    }`}
-                  >
-                    {submitted.savedToGoogleSheet
-                      ? 'Appended row to Feedback Google Sheet ✓'
-                      : 'Saved to Database (set VITE_SHEETS_WEBHOOK_URL to also mirror to Google Sheets)'}
-                  </span>
-                </div>
-              </div>
             </div>
 
             <button
@@ -231,23 +207,6 @@ export function FeedbackModal({
               />
             </div>
 
-            {/* Automated Google Sheets + Supabase Sync Status */}
-            <div className="rounded-xl border border-sky-400/30 bg-slate-950/85 p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-300">
-                  <FileSpreadsheet className="h-4 w-4" />
-                  <span>Feedback Storage</span>
-                </span>
-                <span className="rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                  {webhookActive ? 'Database + Google Sheet Active ✓' : 'Supabase Database Active ✓'}
-                </span>
-              </div>
-              <p className="mt-1.5 text-[11px] text-slate-300">
-                {webhookActive
-                  ? 'Your rating and suggestions save automatically to Supabase Database and append a live row to the Wild Pakistan Feedback Google Sheet.'
-                  : 'Your rating and suggestions save directly to Supabase Database (public.player_feedback).'}
-              </p>
-            </div>
 
             {error && (
               <div className="rounded-xl border border-rose-400/40 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">

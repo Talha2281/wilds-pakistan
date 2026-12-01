@@ -177,7 +177,7 @@ export async function signUpFreeAccount(params: {
         provider: 'supabase_db',
         xp: mergeProgressionXp(Number(row.xp) || localProg.xp),
         syncedToDb: true,
-        notice: 'Account created & saved in Supabase Database ✓',
+        notice: 'Account created ✓',
       };
       saveActiveAccount(account);
       return account;
@@ -214,7 +214,7 @@ export async function signUpFreeAccount(params: {
       xp: mergeProgressionXp(apiRes.data.account.xp),
       notice: apiRes.data.account.syncedToDb
         ? 'Account created & saved in Supabase Database ✓'
-        : 'Account created & saved on Server ✓',
+        : 'Account created ✓',
     };
     saveActiveAccount(account);
     return account;
@@ -250,7 +250,7 @@ export async function signUpFreeAccount(params: {
     provider: 'local',
     xp: localProg.xp,
     syncedToDb: false,
-    notice: 'Account saved securely on this device ✓',
+    notice: 'Account created ✓',
   };
   saveActiveAccount(localAccount);
   return localAccount;
@@ -283,7 +283,7 @@ export async function loginFreeAccount(params: {
         provider: 'supabase_db',
         xp: mergeProgressionXp(Number(row.xp) || 0),
         syncedToDb: true,
-        notice: 'Signed in & synced from Supabase Database ✓',
+        notice: 'Signed in ✓',
       };
       saveActiveAccount(account);
       return account;

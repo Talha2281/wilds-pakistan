@@ -24,54 +24,8 @@ export function normalizeGameMode(raw?: string | null): GameMode {
   return 'wild_life';
 }
 
-const DEFAULT_SEED_RECORDS: PlayerRecord[] = [
-  {
-    id: 'seed-1',
-    playerName: 'Amina K.',
-    mode: 'wild_life',
-    animalId: 'snow_leopard',
-    biomeId: 'northern_mountains',
-    score: 1850,
-    elapsedSec: 112,
-    victory: true,
-    seed: 4812,
-    timestamp: Date.now() - 86400000 * 3,
-    summary: '5/5 Orbs · 4 Hunts',
-    conservationScore: 76,
-    growthStage: 'adult',
-  },
-  {
-    id: 'seed-2',
-    playerName: 'Zainab R.',
-    mode: 'ranger_patrol',
-    animalId: 'ranger',
-    biomeId: 'ziarat_juniper',
-    score: 2400,
-    elapsedSec: 138,
-    victory: true,
-    seed: 9104,
-    timestamp: Date.now() - 86400000 * 2,
-    summary: '4 Arrests · 3 Rescues · 5 Snares',
-    conservationScore: 88,
-  },
-  {
-    id: 'seed-3',
-    playerName: 'Hamza S.',
-    mode: 'jungle_expedition',
-    animalId: 'ranger',
-    biomeId: 'deosai_plateau',
-    score: 2140,
-    elapsedSec: 186,
-    victory: true,
-    seed: 3321,
-    timestamp: Date.now() - 86400000,
-    summary: '1,950m · 5 Species · 3★',
-    conservationScore: 84,
-    distanceMeters: 1950,
-    vehicleId: 'jeep',
-    stars: 3,
-  },
-];
+// No fake demo scores: the leaderboard only shows real players.
+const DEFAULT_SEED_RECORDS: PlayerRecord[] = [];
 
 export function getLastPlayerName(): string {
   try {
