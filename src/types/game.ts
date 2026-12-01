@@ -249,6 +249,7 @@ export interface ExpeditionHazard {
   heading: number;
   damage: number;
   hitCooldown?: number;
+  hitCount?: number;
   isDynamic?: boolean;
   driftSpeed?: number;
   driftCenter?: number;

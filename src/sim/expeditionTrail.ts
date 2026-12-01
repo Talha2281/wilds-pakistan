@@ -283,7 +283,7 @@ export function generateExpeditionTrail(
     (h, idx) => (idx % 3 === 1 ? weightPool[(idx + patternOffset) % weightPool.length] : h),
   );
   let hazardIdx = 0;
-  let z = isFirstRun ? 132 : 114;
+  let z = isFirstRun ? 132 : 190;
 
   // Natural intra-track pacing: easy wide spacing at start, denser thrilling hazards toward finish
   while (z < trailLength - 90) {

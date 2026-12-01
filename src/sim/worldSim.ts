@@ -1623,9 +1623,20 @@ export class GameSimulation {
             haz.hitCooldown = 1.6;
             this.nearMissHazardIds.add(haz.id);
             const diff = this.getProgressiveDifficulty();
-            const dmg = Math.max(4, Math.round(haz.damage * stats.damageMitigation * diff.damageScale));
-            const shouldFlip = preImpactSpeed >= 12.0;
+            // Repeated hits on the same hazard (stuck against a log) hurt much less, so a
+            // player is never drained to zero just for not reversing out in time.
+            const priorHits = haz.hitCount ?? 0;
+            haz.hitCount = priorHits + 1;
+            const repeatScale = priorHits === 0 ? 1 : 0.3;
+            const dmg = Math.max(
+              priorHits === 0 ? 4 : 2,
+              Math.round(haz.damage * stats.damageMitigation * diff.damageScale * repeatScale),
+            );
+            const shouldFlip = preImpactSpeed >= 12.0 && priorHits === 0;
             this.triggerVehicleCrash(dmg, haz.label.replace(' — JUMP!', ''), haz.x, shouldFlip);
+            if (priorHits === 0) {
+              this.pushStatus('Hold S to reverse, then press J to jump over it', 3.2);
+            }
           } else {
             this.playerSpeed =
               preImpactSpeed >= 6.0

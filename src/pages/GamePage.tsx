@@ -2782,6 +2782,11 @@ export function GamePage({
                 ))}
               </div>
             )}
+            {snap.mode === 'jungle_expedition' && snap.trailLengthMeters > snap.distanceMeters && (
+              <p className="mt-1 text-sm font-semibold text-amber-300 tabular-nums">
+                {Math.max(0, Math.round(snap.trailLengthMeters - snap.distanceMeters))} m from the finish - one more try!
+              </p>
+            )}
             <p className="mt-2 text-xs text-slate-400 tabular-nums">
               {playerName} · {snap.score} pts
               {snap.mode === 'jungle_expedition' ? ` · ${snap.distanceMeters}m · +${snap.coinsEarned} Coins` : ''} · +
