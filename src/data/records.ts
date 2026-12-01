@@ -331,7 +331,7 @@ export async function submitSharedRecord(record: PlayerRecord): Promise<SaveReco
   const sb = getSupabaseClient();
   if (sb) {
     try {
-      const { error } = await sb.from('leaderboard_entries').upsert(
+      const { error } = await sb.from('leaderboard_entries').insert(
         {
           id: enriched.id,
           player_name: enriched.playerName,
@@ -350,9 +350,9 @@ export async function submitSharedRecord(record: PlayerRecord): Promise<SaveReco
           growth_stage: enriched.growthStage ?? null,
           summary: enriched.summary,
         },
-        { onConflict: 'id' },
       );
-      if (!error) {
+      // 23505 = this run was already saved earlier; that counts as saved.
+      if (!error || error.code === '23505') {
         savedToSupabase = true;
       } else {
         note = error.message;
