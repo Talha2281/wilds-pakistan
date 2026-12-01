@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
 import { AuthModal } from './components/AuthModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { PasswordRecoveryModal } from './components/PasswordRecoveryModal';
 import { AuthAccount, loadActiveAccount } from './data/auth';
 import { useLanguage } from './data/i18n';
 import { normalizeGameMode } from './data/records';
@@ -124,6 +125,7 @@ export default function App() {
         />
       )}
 
+      <PasswordRecoveryModal />
       {showAuthModal && (
         <AuthModal
           account={account}

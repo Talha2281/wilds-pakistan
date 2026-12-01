@@ -12,7 +12,10 @@ import {
 } from 'lucide-react';
 import {
   AuthAccount,
+  AuthInfo,
+  canResetPassword,
   loginFreeAccount,
+  sendPasswordReset,
   signOutAccount,
   signUpFreeAccount,
 } from '../data/auth';
@@ -44,6 +47,7 @@ export function AuthModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [statusNote, setStatusNote] = useState('');
+  const [forgot, setForgot] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -51,6 +55,11 @@ export function AuthModal({
     setStatusNote('');
     setBusy(true);
     try {
+      if (forgot) {
+        await sendPasswordReset(email);
+        setStatusNote('If that email has an account, a reset link is on its way. Check your inbox.');
+        return;
+      }
       const next =
         tab === 'signup'
           ? await signUpFreeAccount({ email, password, rangerName })
@@ -58,7 +67,8 @@ export function AuthModal({
       setStatusNote(next.notice || 'Signed in!');
       onAuthChange(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Authentication failed.');
+      if (err instanceof AuthInfo) setStatusNote(err.message);
+      else setError(err instanceof Error ? err.message : 'Authentication failed.');
     } finally {
       setBusy(false);
     }
@@ -151,6 +161,7 @@ export function AuthModal({
                 type="button"
                 onClick={() => {
                   setTab('signup');
+                  setForgot(false);
                   setError('');
                 }}
                 className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold ${
@@ -219,6 +230,7 @@ export function AuthModal({
                 />
               </div>
 
+              {!forgot && (
               <div>
                 <label
                   htmlFor="auth-password"
@@ -237,6 +249,7 @@ export function AuthModal({
                   className="mt-1 w-full rounded-xl border border-white/15 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
                 />
               </div>
+              )}
 
               {error && (
                 <div className="rounded-xl border border-rose-400/40 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">
@@ -256,10 +269,25 @@ export function AuthModal({
               >
                 {busy
                   ? 'Connecting...'
-                  : tab === 'signup'
+                  : forgot
+                    ? 'Email Me a Reset Link'
+                    : tab === 'signup'
                     ? 'Create Free Account & Enter'
                     : 'Sign In & Enter Wilderness'}
               </button>
+              {tab === 'login' && canResetPassword() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgot((f) => !f);
+                    setError('');
+                    setStatusNote('');
+                  }}
+                  className="w-full text-center text-xs text-emerald-300 underline-offset-2 hover:underline"
+                >
+                  {forgot ? 'Back to sign in' : 'Forgot password?'}
+                </button>
+              )}
             </form>
 
             {onPlayAsGuest && (

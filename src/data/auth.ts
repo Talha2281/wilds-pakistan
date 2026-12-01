@@ -24,6 +24,47 @@ interface LocalVaultRecord {
   xp: number;
 }
 
+/** A friendly message that is not an error (e.g. "check your email"). */
+export class AuthInfo extends Error {}
+
+function accountFromSupabaseUser(user: {
+  id: string;
+  email?: string | null;
+  user_metadata?: Record<string, unknown>;
+}): AuthAccount {
+  const meta = user.user_metadata ?? {};
+  const email = String(user.email ?? '');
+  return {
+    id: user.id,
+    email,
+    rangerName: String(meta.ranger_name ?? email.split('@')[0] ?? 'Ranger').slice(0, 28) || 'Ranger',
+    provider: 'supabase_db',
+    xp: mergeProgressionXp(Number(meta.xp) || 0),
+    syncedToDb: true,
+  };
+}
+
+function authRedirectUrl(): string {
+  try {
+    return new URL('./', window.location.href).href.replace(/game\/$/, '');
+  } catch {
+    return window.location.origin;
+  }
+}
+
+function friendlyAuthError(message: string): string {
+  const m = message.toLowerCase();
+  if (m.includes('invalid login')) return 'Wrong email or password.';
+  if (m.includes('already registered') || m.includes('already been registered'))
+    return 'An account with this email already exists. Switch to Sign In.';
+  if (m.includes('email not confirmed'))
+    return 'Please confirm your email first - check your inbox for our message.';
+  if (m.includes('rate limit') || m.includes('too many'))
+    return 'Too many attempts. Please wait a few minutes and try again.';
+  if (m.includes('password')) return message;
+  return 'Something went wrong. Please try again.';
+}
+
 export async function fetchJsonSafe<T>(
   input: string,
   init?: RequestInit,
@@ -159,38 +200,28 @@ export async function signUpFreeAccount(params: {
 
   const localProg = loadProgression();
 
-  // 1. Primary Production Path: Direct Supabase PostgreSQL bcrypt RPC (zero confirmation emails, works on GitHub Pages!)
+  // 1. Production path: Supabase Auth (email confirmation, password reset, secure sessions)
   const sb = getSupabaseClient();
   if (sb && isSupabaseConfigured) {
-    const { data, error } = await sb.rpc('register_player', {
-      p_email: email,
-      p_password: password,
-      p_ranger_name: rangerName,
-      p_xp: localProg.xp,
+    const { data, error } = await sb.auth.signUp({
+      email,
+      password,
+      options: {
+        data: { ranger_name: rangerName, xp: localProg.xp },
+        emailRedirectTo: authRedirectUrl(),
+      },
     });
-    if (!error && data) {
-      const row = data as { id: string; email: string; ranger_name: string; xp: number };
-      const account: AuthAccount = {
-        id: row.id,
-        email: row.email,
-        rangerName: row.ranger_name || rangerName,
-        provider: 'supabase_db',
-        xp: mergeProgressionXp(Number(row.xp) || localProg.xp),
-        syncedToDb: true,
-        notice: 'Account created ✓',
-      };
+    if (error) throw new Error(friendlyAuthError(error.message));
+    // An already-registered email returns a user with no identities.
+    if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      throw new Error('An account with this email already exists. Switch to Sign In.');
+    }
+    if (data.session && data.user) {
+      const account = { ...accountFromSupabaseUser(data.user), notice: 'Account created ✓' };
       saveActiveAccount(account);
       return account;
     }
-    if (error) {
-      const msg = error.message || '';
-      if (msg.toLowerCase().includes('already exists')) {
-        throw new Error('An account with this email already exists. Switch to Sign In.');
-      }
-      if (!msg.toLowerCase().includes('could not find the function')) {
-        throw new Error(msg);
-      }
-    }
+    throw new AuthInfo('Almost done! We sent a confirmation link to your email. Open it, then sign in.');
   }
 
   // 2. Full-Stack Express API (when hosted on Node server; safely ignores GitHub Pages 404 HTML)
@@ -267,30 +298,14 @@ export async function loginFreeAccount(params: {
     throw new Error('Please enter both your email and password.');
   }
 
-  // 1. Primary Production Path: Direct Supabase PostgreSQL bcrypt RPC
+  // 1. Production path: Supabase Auth
   const sb = getSupabaseClient();
   if (sb && isSupabaseConfigured) {
-    const { data, error } = await sb.rpc('login_player', {
-      p_email: email,
-      p_password: password,
-    });
-    if (!error && data) {
-      const row = data as { id: string; email: string; ranger_name: string; xp: number };
-      const account: AuthAccount = {
-        id: row.id,
-        email: row.email,
-        rangerName: row.ranger_name || 'Ranger',
-        provider: 'supabase_db',
-        xp: mergeProgressionXp(Number(row.xp) || 0),
-        syncedToDb: true,
-        notice: 'Signed in ✓',
-      };
-      saveActiveAccount(account);
-      return account;
-    }
-    if (error && !error.message.toLowerCase().includes('could not find the function')) {
-      throw new Error(error.message || 'Invalid email or password.');
-    }
+    const { data, error } = await sb.auth.signInWithPassword({ email, password });
+    if (error || !data.user) throw new Error(friendlyAuthError(error?.message ?? ''));
+    const account = { ...accountFromSupabaseUser(data.user), notice: 'Signed in ✓' };
+    saveActiveAccount(account);
+    return account;
   }
 
   // 2. Full-Stack Express API fallback (safely skips GitHub Pages HTML 404s)
@@ -356,14 +371,11 @@ export async function syncCurrentAccountXp(xp: number): Promise<void> {
 
   const sb = getSupabaseClient();
   if (sb && isSupabaseConfigured && acc.provider === 'supabase_db') {
-    await sb
-      .rpc('sync_player_xp', {
-        p_id: acc.id,
-        p_email: acc.email,
-        p_xp: nextXp,
-        p_skins: prog.equippedSkins ?? {},
-      })
-      .then(() => {});
+    try {
+      await sb.auth.updateUser({ data: { xp: nextXp } });
+    } catch {
+      // offline: progress stays on this device and syncs next time
+    }
   }
 
   await fetchJsonSafe('/api/profiles', {
@@ -381,5 +393,39 @@ export async function syncCurrentAccountXp(xp: number): Promise<void> {
 }
 
 export async function signOutAccount(): Promise<void> {
+  const sb = getSupabaseClient();
+  if (sb && isSupabaseConfigured) {
+    try {
+      await sb.auth.signOut();
+    } catch {
+      // ignore network failure; local session is cleared below
+    }
+  }
   saveActiveAccount(null);
+}
+
+/** Whether online accounts (and therefore password reset by email) are available. */
+export function canResetPassword(): boolean {
+  return isSupabaseConfigured;
+}
+
+export async function sendPasswordReset(emailRaw: string): Promise<void> {
+  const email = emailRaw.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error('Please enter a valid email address.');
+  }
+  const sb = getSupabaseClient();
+  if (!sb || !isSupabaseConfigured) {
+    throw new Error('Password reset is not available right now.');
+  }
+  const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: authRedirectUrl() });
+  if (error) throw new Error(friendlyAuthError(error.message));
+}
+
+export async function setNewPassword(password: string): Promise<void> {
+  if (password.length < 6) throw new Error('Password must be at least 6 characters.');
+  const sb = getSupabaseClient();
+  if (!sb) throw new Error('Password reset is not available right now.');
+  const { error } = await sb.auth.updateUser({ password });
+  if (error) throw new Error(friendlyAuthError(error.message));
 }
