@@ -2918,7 +2918,7 @@ export class GameSimulation {
             this.pendingEvents.push({ type: 'jaal_cleared' });
           } else if (this.jaalHitCooldown <= 0) {
             this.jaalHitCooldown = 2.2;
-            item.collected = true; // net tears on impact so a player can never get trapped in a hit-loop
+            this.playerVz = -Math.sign(this.playerVz || 1) * 7.5;
             this.applyPlayerHurt(14, 'Tangled in a Jaal net! Next time jump ABOVE (Space) or dive UNDER (F).');
             this.pendingEvents.push({ type: 'jaal_hit' });
           }
