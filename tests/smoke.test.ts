@@ -673,6 +673,10 @@ function runSmokeTests() {
   });
   simOutOfFuel.fuel = 0.001;
   simOutOfFuel.step(0.1, { ...IDLE_INPUT, moveZ: 1 });
+  assert.equal(simOutOfFuel.phase, 'playing', 'First out-of-fuel is rescued by the Ranger Rescue Team');
+  assert.ok(simOutOfFuel.fuel > 10, 'Rescue refuels the vehicle');
+  simOutOfFuel.fuel = 0.001;
+  simOutOfFuel.step(0.1, { ...IDLE_INPUT, moveZ: 1 });
   assert.equal(simOutOfFuel.phase, 'gameover', 'Running out of fuel must end Jungle Expedition run');
 
   // 14b. Static Environment Physics Collision (push-out + bounce/stop), Vehicle Flip/Ragdoll & Jump Button

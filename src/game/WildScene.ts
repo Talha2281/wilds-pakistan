@@ -1345,6 +1345,7 @@ export class WildScene {
 
   private tiltSmoothX = 0;
   private tiltSmoothZ = 0;
+  private liftSmooth = 0;
 
   /** Pitch and roll the vehicle to follow the ground so wheels sit on the road instead of sinking in. */
   private tiltVehicleToGround(dt: number): void {
@@ -1360,6 +1361,7 @@ export class WildScene {
     const rz = -Math.sin(h);
     let pitch = 0;
     let roll = 0;
+    let liftTarget = 0;
     if (this.sim.jumpHeightOffset < 0.3 && this.sim.vehicleId !== 'boat') {
       const ahead = getTerrainHeight(x + fx * 1.6, z + fz * 1.6, terrain);
       const behind = getTerrainHeight(x - fx * 1.6, z - fz * 1.6, terrain);
@@ -1367,12 +1369,21 @@ export class WildScene {
       const other = getTerrainHeight(x - rx * 1.0, z - rz * 1.0, terrain);
       pitch = -Math.atan2(ahead - behind, 3.2);
       roll = Math.atan2(side - other, 2.0);
+      // Never let any wheel sink under the rendered ground: lift the body to the highest contact point.
+      const fl = getTerrainHeight(x + fx * 1.3 + rx * 0.9, z + fz * 1.3 + rz * 0.9, terrain);
+      const fr = getTerrainHeight(x + fx * 1.3 - rx * 0.9, z + fz * 1.3 - rz * 0.9, terrain);
+      const bl = getTerrainHeight(x - fx * 1.3 + rx * 0.9, z - fz * 1.3 + rz * 0.9, terrain);
+      const br = getTerrainHeight(x - fx * 1.3 - rx * 0.9, z - fz * 1.3 - rz * 0.9, terrain);
+      const avg = (fl + fr + bl + br) / 4;
+      liftTarget = THREE.MathUtils.clamp(Math.max(fl, fr, bl, br) - avg, 0, 0.5) * 0.6 + THREE.MathUtils.clamp(avg - this.sim.playerY, 0, 0.5);
     }
     const k = Math.min(1, 8 * dt);
     this.tiltSmoothX += (THREE.MathUtils.clamp(pitch, -0.5, 0.5) - this.tiltSmoothX) * k;
     this.tiltSmoothZ += (THREE.MathUtils.clamp(roll, -0.4, 0.4) - this.tiltSmoothZ) * k;
+    this.liftSmooth += (liftTarget - this.liftSmooth) * k;
     root.rotation.x = this.tiltSmoothX;
     root.rotation.z = this.tiltSmoothZ;
+    root.position.y += this.liftSmooth;
   }
 
   private syncVisuals(dt: number): void {

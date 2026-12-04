@@ -675,12 +675,46 @@ export function sampleTrailAtZ(z: number, trail: ExpeditionTrailData): TrailSamp
     finalElev = elevation + (bridge.deckY - elevation) * rampSmooth;
   }
 
+  // Blend the winding trail smoothly into / out of every bridge so the road has no sideways jump.
+  const BLEND = 30;
+  const bridgeWeight = (zz: number): { w: number; b: (typeof trail.bridgeSegments)[number] | null } => {
+    let best = 0;
+    let bb: (typeof trail.bridgeSegments)[number] | null = null;
+    for (const br of trail.bridgeSegments) {
+      const d = zz < br.startZ ? br.startZ - zz : zz > br.endZ ? zz - br.endZ : 0;
+      if (d >= BLEND) continue;
+      const t = 1 - d / BLEND;
+      const w = t * t * (3 - 2 * t);
+      if (w > best) {
+        best = w;
+        bb = br;
+      }
+    }
+    return { w: best, b: bb };
+  };
+  const blendedCenter = (zz: number, pathX: number): number => {
+    const { w, b } = bridgeWeight(zz);
+    return b ? pathX + (b.centerX - pathX) * w : pathX;
+  };
+  const pathAt = (zz: number): number => {
+    const r = (zz - firstZ) / stepZ;
+    const j0 = Math.max(0, Math.min(pts.length - 2, Math.floor(r)));
+    const f = Math.max(0, Math.min(1, r - j0));
+    const sm = f * f * (3 - 2 * f);
+    return pts[j0].x + (pts[j0 + 1].x - pts[j0].x) * sm;
+  };
+  const finalCenter = blendedCenter(z, centerX);
+  const eps = 1.5;
+  const slopeX = (blendedCenter(z + eps, pathAt(z + eps)) - blendedCenter(z - eps, pathAt(z - eps))) / (2 * eps);
+  const bw = bridgeWeight(z);
+  const finalHalf = bw.b ? interpHalfWidth + (bw.b.halfWidth - interpHalfWidth) * bw.w : interpHalfWidth;
+
   return {
     z,
-    centerX: bridge ? bridge.centerX : centerX,
-    halfWidth: bridge ? bridge.halfWidth : interpHalfWidth,
+    centerX: finalCenter,
+    halfWidth: bridge ? bridge.halfWidth : finalHalf,
     elevation: finalElev,
-    tangentAngle,
+    tangentAngle: Math.atan2(slopeX, 1),
     curvature,
     isBridge: Boolean(bridge),
     isWater,

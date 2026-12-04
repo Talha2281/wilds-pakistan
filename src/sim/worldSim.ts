@@ -251,6 +251,7 @@ export class GameSimulation {
   public xCountTimer = 0;
   public xCountBest = 1;
   public crashTimer = 0;
+  public rescuesLeft = 1;
   public crashDirection: 1 | -1 = 1;
   public crashRecoveryGrace = 0;
   public vehicleFlipped = false;
@@ -3579,6 +3580,20 @@ export class GameSimulation {
 
   private checkVictoryOrDefeat(): void {
     if (this.mode === 'jungle_expedition' && !this.keepExploring) {
+      if ((this.vehicleHealth <= 0 || this.fuel <= 0) && this.rescuesLeft > 0) {
+        // Ranger Rescue Team: one free repair & refuel so a single mistake never ends a good run.
+        this.rescuesLeft -= 1;
+        this.vehicleHealth = Math.max(this.vehicleHealth, this.maxVehicleHealth * 0.55);
+        this.fuel = Math.max(this.fuel, this.maxFuel * 0.45);
+        this.health = Math.round((this.vehicleHealth / this.maxVehicleHealth) * 100);
+        this.crashTimer = 0;
+        this.vehicleFlipped = false;
+        this.crashRecoveryGrace = 4;
+        this.playerSpeed = Math.min(this.playerSpeed, 4);
+        this.pushStatus('Ranger Rescue Team repaired & refuelled your vehicle — keep going!', 4);
+        this.pendingEvents.push({ type: 'checkpoint', label: 'Ranger Rescue' });
+        return;
+      }
       if (this.vehicleHealth <= 0 || this.fuel <= 0) {
         this.phase = 'gameover';
         this.failReason =
