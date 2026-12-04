@@ -1194,6 +1194,8 @@ export class GameSimulation {
     }
   }
 
+  private steerSmoothed = 0;
+
   private updateVehicleMovement(dt: number, input: SimInput): void {
     const trail = this.layout.terrain.expeditionTrail;
     const stats = computeEffectiveVehicleStats(this.vehicleId, this.upgradeLevels);
@@ -1211,12 +1213,14 @@ export class GameSimulation {
       if (Math.abs(this.playerSpeed) < 0.15) this.playerSpeed = 0;
     } else {
       // Subtle steering wobble at high speed while shooting photos (gentler early, stronger later)
-      let steerInput = input.moveX;
-      if (this.playerSpeed > stats.maxSpeed * 0.68) {
-        const wobbleAmp = 0.08 + Math.min(0.08, (diff.difficultyFactor - 0.72) * 0.07);
-        const wobble = Math.sin(this.elapsedSec * 7.5) * wobbleAmp;
-        steerInput += wobble;
+      // Steering eases in and out like a real wheel instead of snapping, and only a very light
+      // shake is added at top speed (the old strong wobble made vehicles feel uncontrollable).
+      let rawSteer = input.moveX;
+      if (this.playerSpeed > stats.maxSpeed * 0.82) {
+        rawSteer += Math.sin(this.elapsedSec * 6.0) * 0.025;
       }
+      this.steerSmoothed += (rawSteer - this.steerSmoothed) * Math.min(1, 10 * dt);
+      const steerInput = this.steerSmoothed;
 
       const throttle = input.moveZ;
       const braking = Boolean(input.brake);
@@ -1265,6 +1269,12 @@ export class GameSimulation {
         this.playerHeading + steerInput * stats.turnRate * speedTurnFactor * turnDir * mudSlip * dt,
       );
 
+      // Hands-off lane assist: with no steering input the vehicle gently follows the road,
+      // so a player can look around, aim the camera and take photos without constant correction.
+      if (s && Math.abs(input.moveX) < 0.05 && this.playerSpeed > 3 && this.vehicleId !== 'boat') {
+        this.playerHeading = lerpAngle(this.playerHeading, s.tangentAngle, 1 - Math.exp(-1.6 * dt));
+      }
+
       // Keep vehicle heading aligned along the fixed track corridor (never turn sideways off the road)
       if (s) {
         const relHeading = normalizeAngle(this.playerHeading - s.tangentAngle);
@@ -1304,7 +1314,7 @@ export class GameSimulation {
           const riskLimit = Math.max(2.0, activeRisk.halfWidth - vehHalfW * 0.45);
           if (distRisk > riskLimit) {
             nextX = rrCenter + Math.sign(nextX - rrCenter) * riskLimit;
-            this.playerSpeed *= 0.94;
+            this.playerSpeed *= Math.exp(-1.8 * dt);
           }
         }
       }
@@ -1314,8 +1324,10 @@ export class GameSimulation {
         if (Math.abs(dxTrail) > trackLimit) {
           if (Math.abs(prevDxTrail) <= trackLimit + 1.55) {
             nextX = ns.centerX + Math.sign(dxTrail) * trackLimit;
-            this.playerSpeed *= 0.91;
-            this.playerHeading = lerpAngle(this.playerHeading, ns.tangentAngle, 0.48);
+            // Sliding along the edge: lose a little speed per SECOND (not per frame) and ease the
+            // nose back along the road, instead of the old per-frame brake that stopped vehicles dead.
+            this.playerSpeed *= Math.exp(-1.4 * dt);
+            this.playerHeading = lerpAngle(this.playerHeading, ns.tangentAngle, 1 - Math.exp(-9 * dt));
             if (ns.isBridge && this.bridgeOffCooldown <= 0) {
               this.bridgeOffCooldown = 1.1;
               this.damageVehicle(Math.round(10 * stats.damageMitigation), 'Scraped narrow bridge rail!');
@@ -1542,13 +1554,16 @@ export class GameSimulation {
         }
       }
 
+      // Once smashed through, an obstacle no longer blocks the vehicle (no endless crash loop).
+      const alreadySmashed = (haz.hitCount ?? 0) > 0;
       if (
-        haz.kind === 'fallen_log' ||
+        !alreadySmashed &&
+        (haz.kind === 'fallen_log' ||
         haz.kind === 'fallen_tree' ||
         haz.kind === 'river_log' ||
         haz.kind === 'debris' ||
         haz.kind === 'rock' ||
-        haz.kind === 'rockslide'
+        haz.kind === 'rockslide')
       ) {
         let nx = 0;
         let nz = -1;
@@ -1900,7 +1915,7 @@ export class GameSimulation {
 
   public spawnDynamicTrackObstacle(
     kindOverride?: 'fallen_tree' | 'river_log' | 'debris',
-    zAhead = 58,
+    zAhead = 105,
   ): ExpeditionHazard | null {
     const trail = this.layout.terrain.expeditionTrail;
     if (!trail) return null;
@@ -1929,15 +1944,12 @@ export class GameSimulation {
           ? 'fallen_tree'
           : 'debris');
 
+    // Dynamic obstacles leave a gap on one side, so a player can steer around OR jump over them.
     const laneBias =
-      chosenKind === 'fallen_tree'
-        ? 0
-        : chosenKind === 'river_log'
-          ? 0
-          : (seq % 3 - 1) * 1.4;
+      chosenKind === 'river_log' ? 0 : (seq % 2 === 0 ? 1 : -1) * (chosenKind === 'fallen_tree' ? 2.1 : 1.4);
 
     const width =
-      chosenKind === 'fallen_tree' ? 9.8 : chosenKind === 'river_log' ? 6.8 : 6.4;
+      chosenKind === 'fallen_tree' ? 6.4 : chosenKind === 'river_log' ? 6.8 : 5.4;
     const length = chosenKind === 'debris' ? 2.1 : 1.7;
     const label =
       chosenKind === 'fallen_tree'
@@ -2168,8 +2180,14 @@ export class GameSimulation {
     }
   }
 
+  private lastHurtAt = -99;
+
   private applyPlayerHurt(amount: number, reasonText: string): void {
     if (this.keepExploring || this.mode !== 'wild_life') return;
+    // Short invulnerability after a hit + gentler early game, so players are never chain-killed.
+    if (this.elapsedSec - this.lastHurtAt < 1.4) return;
+    this.lastHurtAt = this.elapsedSec;
+    if (this.elapsedSec < 45) amount = Math.round(amount * 0.7);
     this.health = Math.max(0, this.health - amount);
     this.damageTaken += amount;
     this.playerHurtTimer = 0.48;
@@ -2333,7 +2351,7 @@ export class GameSimulation {
               npc.gait = 'freeze';
               if (npc.aiState !== 'aiming') {
                 npc.aiState = 'aiming';
-                npc.stateTimer = Math.max(0.85, 1.45 - (diffNpc.difficultyFactor - 0.72) * 0.45);
+                npc.stateTimer = Math.max(0.85, 1.45 - (diffNpc.difficultyFactor - 0.72) * 0.45) + (this.elapsedSec < 15 ? 4 : 0);
               } else {
                 npc.stateTimer -= dt;
                 activeWarning = `Shikari aiming (${npc.stateTimer.toFixed(1)}s) — Leap / Charge!`;
@@ -2354,7 +2372,7 @@ export class GameSimulation {
                     life: 1.5,
                   });
                   this.pendingEvents.push({ type: 'shikari_shot' });
-                  npc.stateTimer = Math.max(1.2, 2.2 - (diffNpc.difficultyFactor - 0.72) * 0.75);
+                  npc.stateTimer = Math.max(2.4, 3.4 - (diffNpc.difficultyFactor - 0.72) * 0.75);
                 }
               }
             }
@@ -2899,9 +2917,9 @@ export class GameSimulation {
             );
             this.pendingEvents.push({ type: 'jaal_cleared' });
           } else if (this.jaalHitCooldown <= 0) {
-            this.jaalHitCooldown = 1.4;
-            this.playerVz = -Math.sign(this.playerVz || 1) * 7.5;
-            this.applyPlayerHurt(22, 'Caught in Jaal! Jump ABOVE (Space) or Deep Dive UNDER (F)!');
+            this.jaalHitCooldown = 2.2;
+            item.collected = true; // net tears on impact so a player can never get trapped in a hit-loop
+            this.applyPlayerHurt(14, 'Tangled in a Jaal net! Next time jump ABOVE (Space) or dive UNDER (F).');
             this.pendingEvents.push({ type: 'jaal_hit' });
           }
         }

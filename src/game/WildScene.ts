@@ -164,10 +164,11 @@ function buildTerrainMesh(
   material: THREE.MeshStandardMaterial,
 ): THREE.Mesh {
   const trail = sim.layout.terrain.expeditionTrail;
-  const width = trail ? 300 : WORLD_RADIUS * 2.25;
+  const width = trail ? 240 : WORLD_RADIUS * 2.25;
   const length = trail ? trail.trailLength + 200 : WORLD_RADIUS * 2.25;
-  const segX = trail ? 68 : 176;
-  const segZ = trail ? 220 : 176;
+  // Fine mesh (about 1.5 m x 3 m cells) so the ground surface matches the drivable road exactly.
+  const segX = trail ? 160 : 176;
+  const segZ = trail ? Math.round(length / 3.2) : 176;
   const geo = new THREE.PlaneGeometry(width, length, segX, segZ);
   geo.rotateX(-Math.PI / 2);
   if (trail) {
@@ -183,6 +184,9 @@ function buildTerrainMesh(
   const cRock = new THREE.Color(biome.rockColor);
   const cSand = new THREE.Color('#c9b079');
   const cSnow = new THREE.Color('#eff5f8');
+  const roadTint =
+    sim.biomeId === 'thar_desert' ? '#b8945e' : sim.biomeId === 'northern_mountains' ? '#80858c' : '#8a6a4a';
+  const _road = new THREE.Color();
 
   if (sim.season === 'autumn') {
     cMid.lerp(new THREE.Color('#a67838'), 0.45);
@@ -213,6 +217,22 @@ function buildTerrainMesh(
       _color.copy(cHigh).lerp(cRock, THREE.MathUtils.clamp((y - 8.5) / 6.5, 0, 1));
       if (y > 14 && (sim.biomeId === 'northern_mountains' || sim.season === 'winter')) {
         _color.lerp(cSnow, THREE.MathUtils.clamp((y - 14) / 6, 0, 0.85));
+      }
+    }
+
+    if (trail) {
+      // Paint the drivable track into the ground so it is always clearly visible
+      const ts = sampleTrailAtZ(z, trail);
+      if (!ts.isWater) {
+        const dx = Math.abs(x - ts.centerX);
+        const edge = ts.halfWidth * 0.9;
+        const t = 1 - THREE.MathUtils.smoothstep(dx, edge * 0.82, edge * 1.12);
+        if (t > 0) {
+          _road.set(roadTint);
+          const rut = Math.abs(dx - 1.55) < 0.42 ? 0.78 : 1.0;
+          _road.multiplyScalar(rut);
+          _color.lerp(_road, t * 0.92);
+        }
       }
     }
 
@@ -1323,6 +1343,38 @@ export class WildScene {
     };
   }
 
+  private tiltSmoothX = 0;
+  private tiltSmoothZ = 0;
+
+  /** Pitch and roll the vehicle to follow the ground so wheels sit on the road instead of sinking in. */
+  private tiltVehicleToGround(dt: number): void {
+    const root = this.playerRig.root;
+    root.rotation.order = 'YXZ';
+    const h = this.sim.playerHeading;
+    const x = this.sim.playerX;
+    const z = this.sim.playerZ;
+    const terrain = this.sim.layout.terrain;
+    const fx = Math.sin(h);
+    const fz = Math.cos(h);
+    const rx = Math.cos(h);
+    const rz = -Math.sin(h);
+    let pitch = 0;
+    let roll = 0;
+    if (this.sim.jumpHeightOffset < 0.3 && this.sim.vehicleId !== 'boat') {
+      const ahead = getTerrainHeight(x + fx * 1.6, z + fz * 1.6, terrain);
+      const behind = getTerrainHeight(x - fx * 1.6, z - fz * 1.6, terrain);
+      const side = getTerrainHeight(x + rx * 1.0, z + rz * 1.0, terrain);
+      const other = getTerrainHeight(x - rx * 1.0, z - rz * 1.0, terrain);
+      pitch = -Math.atan2(ahead - behind, 3.2);
+      roll = Math.atan2(side - other, 2.0);
+    }
+    const k = Math.min(1, 8 * dt);
+    this.tiltSmoothX += (THREE.MathUtils.clamp(pitch, -0.5, 0.5) - this.tiltSmoothX) * k;
+    this.tiltSmoothZ += (THREE.MathUtils.clamp(roll, -0.4, 0.4) - this.tiltSmoothZ) * k;
+    root.rotation.x = this.tiltSmoothX;
+    root.rotation.z = this.tiltSmoothZ;
+  }
+
   private syncVisuals(dt: number): void {
     this.animPhase += dt;
     this.mats.updateWaterTime(this.animPhase);
@@ -1334,6 +1386,7 @@ export class WildScene {
 
       this.playerRig.root.position.set(this.sim.playerX, this.sim.playerY, this.sim.playerZ);
       this.playerRig.root.rotation.y = this.sim.playerHeading;
+      this.tiltVehicleToGround(dt);
       setRigHurtFlash(this.playerRig, this.sim.playerHurtTimer > 0);
       animateVehicleRig(
         this.playerRig,
