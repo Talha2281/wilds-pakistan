@@ -16,6 +16,8 @@
       content="Launch Wild Pakistan in 3D right in your browser. Choose Wild Life, Ranger Patrol, or Jungle Expedition across Pakistan's five conservation biomes."
     />
     <meta name="robots" content="index, follow, max-image-preview:large" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta http-equiv="Content-Security-Policy" content="object-src 'none'; base-uri 'self'; form-action 'self'" />
     <link id="canonical-link" rel="canonical" href="https://talha2281.github.io/wilds-pakistan/game/" />
 
     <!-- Open Graph -->
@@ -40,19 +42,6 @@
     />
     <meta name="twitter:image" content="https://talha2281.github.io/wilds-pakistan/og-image.jpg" />
 
-    <script>
-      (function () {
-        if (typeof window === 'undefined') return;
-        var host = window.location.hostname;
-        if (host && host !== 'localhost' && host !== '127.0.0.1' && window.location.protocol.indexOf('http') === 0) {
-          var liveUrl = window.location.origin + window.location.pathname;
-          var canonical = document.getElementById('canonical-link');
-          var ogUrl = document.getElementById('og-url-meta');
-          if (canonical) canonical.setAttribute('href', liveUrl);
-          if (ogUrl) ogUrl.setAttribute('content', liveUrl);
-        }
-      })();
-    </script>
 
     <!-- Google Analytics 4 (G-ZSTDVYBBEK) -->
     <script async src="https://www.googletagmanager.com/gtag/js?id=G-ZSTDVYBBEK"></script>
@@ -82,7 +71,13 @@
         style="display:none;visibility:hidden"
       ></iframe>
     </noscript>
-    <div id="root"></div>
+    <div id="root">
+      <main style="max-width:760px;margin:0 auto;padding:32px 20px;font-family:system-ui,sans-serif;color:#e2e8f0;line-height:1.6">
+        <h1>Play Wild Pakistan – Free 3D Wildlife Game</h1>
+        <p>Loading the game. Wild Pakistan runs in your browser: choose a snow leopard, markhor, Himalayan brown bear, Indus river dolphin or ranger, or start a Jungle Expedition by jeep, bike or boat across Pakistan's wild landscapes. JavaScript and a WebGL-capable browser are required.</p>
+        <p><a href="../">About the game</a></p>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

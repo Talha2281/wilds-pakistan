@@ -1,6 +1,6 @@
 # Wild Pakistan – The Last Wilderness
 
-> Free browser-based 3D WebGL wildlife survival, Ranger Patrol, and Jungle Expedition vehicle adventure set across five iconic Pakistani ecosystems. Supports English and Urdu (اردو), offline PWA mobile installation, co-op squads, Supabase leaderboards/accounts, and Google Sheets player feedback.
+> Free browser-based 3D WebGL wildlife survival, Ranger Patrol, and Jungle Expedition vehicle adventure set across five iconic Pakistani ecosystems. Supports English and Urdu (اردو), offline PWA mobile installation, co-op squads, free player accounts and global leaderboards.
 
 ## Canonical URLs
 - **Landing & Field Encyclopedia**: `/` (`https://talha2281.github.io/wilds-pakistan/`)
@@ -29,7 +29,13 @@
 - **Indus River Reserve (Sukkur)**: Freshwater channels and alluvial islands sheltering the Endangered Indus River Dolphin.
 - **Thar Desert Sanctuary (Sindh)**: Golden dunes, khejri scrub, oasis waterholes, and desert chinkara/peacocks.
 
-## Accounts, Leaderboards & Post-Game Feedback
-- **Accounts**: Free Email + Password signup/login (Supabase Auth + PostgreSQL `player_profiles`) and Google Sign-In syncing XP and unlocks.
-- **Leaderboards**: Shared All-Time, Daily Expedition, and Weekly Challenge Hall of Rangers boards via Supabase `leaderboard_entries`.
-- **Feedback**: Automatic post-game rating & comment popup synced to Supabase `player_feedback` and Google Sheets API v4.
+## Accounts, Leaderboards & Feedback
+- **Accounts**: optional. Play as a guest, or create a free account with email and password to keep XP, unlocks and your leaderboard name across devices. Forgotten passwords can be reset by email.
+- **Leaderboards**: shared All-Time, Daily Expedition and Weekly Hall of Rangers boards.
+- **Feedback**: a short rating and comment screen after each run.
+
+## Answers to common questions
+- Is it free? Yes, free to play in any modern browser; no download needed.
+- Which animals can I play? Snow leopard, markhor, Himalayan brown bear, Indus river dolphin, and the wildlife ranger.
+- Where is it set? Five real Pakistani ecosystems: Northern Mountains (Karakoram/Hunza), Deosai Plateau, Ziarat Juniper Forest, Indus River Reserve and Thar Desert.
+- Is it in Urdu? Yes, one-tap English/Urdu toggle.
