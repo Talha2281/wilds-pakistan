@@ -1301,7 +1301,7 @@ export class GameSimulation {
       const ns = sampleTrailAtZ(nextZ, trail);
       const vehHalfW = stats.collisionWidth * 0.52;
       const trackLimit = ns.isBridge
-        ? Math.max(1.15, ns.halfWidth - vehHalfW * 0.7)
+        ? Math.max(0.3, ns.halfWidth - 0.3 - vehHalfW)
         : Math.max(2.9, ns.halfWidth * 0.86 - vehHalfW * 0.5);
 
       const activeRisk = trail.riskRoutes?.find((rr) => nextZ >= rr.startZ - 6 && nextZ <= rr.endZ + 6);
@@ -1334,7 +1334,8 @@ export class GameSimulation {
             this.playerHeading = lerpAngle(this.playerHeading, ns.tangentAngle, 1 - Math.exp(-9 * dt));
             if (ns.isBridge && this.bridgeOffCooldown <= 0) {
               this.bridgeOffCooldown = 1.1;
-              this.damageVehicle(Math.round(10 * stats.damageMitigation), 'Scraped narrow bridge rail!');
+              this.playerSpeed *= 0.7;
+              this.pushStatus('Narrow bridge — keep to the middle!', 1.6);
             }
           } else {
             const pulled = Math.max(trackLimit, Math.abs(dxTrail) - 16 * dt);
@@ -1561,9 +1562,7 @@ export class GameSimulation {
       }
 
       // Once smashed through, an obstacle no longer blocks the vehicle (no endless crash loop).
-      const alreadySmashed = (haz.hitCount ?? 0) > 0;
       if (
-        !alreadySmashed &&
         (haz.kind === 'fallen_log' ||
         haz.kind === 'fallen_tree' ||
         haz.kind === 'river_log' ||
@@ -1624,7 +1623,7 @@ export class GameSimulation {
         if (penetration > 0 && this.jumpHeightOffset < clearanceHeight) {
           const prePushS = sampleTrailAtZ(this.playerZ, trail);
           const prePushTrackLimit = prePushS.isBridge
-            ? Math.max(1.15, prePushS.halfWidth - vehHalfW * 0.7)
+            ? Math.max(0.3, prePushS.halfWidth - 0.3 - vehHalfW)
             : Math.max(3.6, prePushS.halfWidth * 0.86 - vehHalfW * 0.55);
           const wasOnTrack = Math.abs(this.playerX - prePushS.centerX) <= prePushTrackLimit + 1.55;
 
@@ -1799,10 +1798,7 @@ export class GameSimulation {
         this.checkpointsPassed += 1;
         this.trackCoinsCollected += 15;
         this.fuel = Math.min(this.maxFuel, this.fuel + 10);
-        if (this.crashesTaken > 0) {
-          this.crashesTaken -= 1; // every checkpoint gate wins back one life
-          this.vehicleHealth = Math.min(this.maxVehicleHealth, this.vehicleHealth + this.maxVehicleHealth * 0.2);
-        }
+
         this.bumpXCount(1, 120, `${cp.label} +15 Coins`);
         this.pendingEvents.push({ type: 'checkpoint', label: cp.label });
       }
@@ -1880,6 +1876,35 @@ export class GameSimulation {
       }
     }
 
+    // 6b. Solid roadside props: rocks, trees and sign posts (also along Risk Shortcut detours)
+    if (!this.staticColliders) this.staticColliders = this.buildStaticColliders(trail);
+    {
+      const vr = stats.collisionWidth * 0.5;
+      for (const c of this.staticColliders) {
+        if (Math.abs(c.z - this.playerZ) > 7) continue;
+        const cdx = this.playerX - c.x;
+        const cdz = this.playerZ - c.z;
+        const cd = Math.hypot(cdx, cdz);
+        const minD = c.r + vr;
+        if (cd < minD && this.jumpHeightOffset < c.h) {
+          const inv = cd > 0.01 ? 1 / cd : 0;
+          const push = minD - cd + 0.04;
+          this.playerX += (cd > 0.01 ? cdx * inv : 1) * push;
+          this.playerZ += cdz * inv * push;
+          if (this.crashRecoveryGrace <= 0 && this.crashTimer <= 0 && Math.abs(this.playerSpeed) > 2) {
+            this.triggerVehicleCrash(
+              Math.max(6, Math.round(c.dmg * stats.damageMitigation)),
+              c.label,
+              c.x,
+              false,
+            );
+          } else {
+            this.playerSpeed *= 0.8;
+          }
+        }
+      }
+    }
+
     // 7. Solid wildlife: vehicles never drive through animals standing on the road
     for (const npc of this.layout.npcs) {
       if (npc.isBlockingPath) continue;
@@ -1918,6 +1943,42 @@ export class GameSimulation {
 
     this.activeEventLabel = eventBanner;
     this.health = Math.max(0, Math.round((this.vehicleHealth / this.maxVehicleHealth) * 100));
+  }
+
+  private staticColliders: Array<{ x: number; z: number; r: number; h: number; dmg: number; label: string }> | null =
+    null;
+
+  private buildStaticColliders(
+    trail: ExpeditionTrailData,
+  ): Array<{ x: number; z: number; r: number; h: number; dmg: number; label: string }> {
+    const out: Array<{ x: number; z: number; r: number; h: number; dmg: number; label: string }> = [];
+    const nearLane = (x: number, z: number): boolean => {
+      const sm = sampleTrailAtZ(z, trail);
+      if (Math.abs(x - sm.centerX) < sm.halfWidth + 6) return true;
+      for (const rr of trail.riskRoutes ?? []) {
+        if (z < rr.startZ - 6 || z > rr.endZ + 6) continue;
+        const bIn = Math.min(1, Math.max(0, (z - (rr.startZ - 6)) / 14));
+        const bOut = Math.min(1, Math.max(0, (rr.endZ + 6 - z) / 14));
+        const c = sm.centerX + rr.offsetX * Math.min(bIn, bOut);
+        if (Math.abs(x - c) < rr.halfWidth + 6) return true;
+      }
+      return false;
+    };
+    for (const r of this.layout.rockSpots) {
+      if (r.z < -10 || r.z > trail.trailLength + 20 || !nearLane(r.x, r.z)) continue;
+      out.push({ x: r.x, z: r.z, r: 1.0 * r.scale, h: 0.9 * r.scale, dmg: 10, label: 'Hit a boulder' });
+    }
+    for (const t of this.layout.treeSpots) {
+      if (t.z < -10 || t.z > trail.trailLength + 20 || !nearLane(t.x, t.z)) continue;
+      out.push({ x: t.x, z: t.z, r: 0.5 * Math.max(1, t.scale), h: 3, dmg: 12, label: 'Hit a tree' });
+    }
+    for (const rr of trail.riskRoutes ?? []) {
+      const fs = sampleTrailAtZ(rr.startZ - 2, trail);
+      const side = rr.offsetX >= 0 ? 1 : -1;
+      out.push({ x: fs.centerX + side * (fs.halfWidth + 0.5), z: rr.startZ - 2, r: 0.4, h: 3, dmg: 8, label: 'Hit a sign post' });
+      out.push({ x: fs.centerX + side * (fs.halfWidth + 1.0), z: rr.startZ - 2, r: 0.8, h: 3, dmg: 8, label: 'Hit a sign board' });
+    }
+    return out;
   }
 
   private updateDynamicObstacleSpawner(dt: number, trail: ExpeditionTrailData): void {
