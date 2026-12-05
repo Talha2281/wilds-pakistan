@@ -3706,7 +3706,7 @@ export class GameSimulation {
           this.fuel <= 0
             ? 'Out of Fuel on the Wilderness Trail'
             : this.crashesTaken >= this.maxCrashes
-              ? 'Out after 3 collisions — drive around obstacles!'
+              ? `Out after ${this.maxCrashes} collisions — drive around obstacles!`
               : 'Vehicle Hull Wrecked by Trail Hazards';
         this.computeExpeditionRewards(false);
         this.awardRunXp(Math.round(this.distanceMeters * 0.04) + this.photosTaken * 15);
