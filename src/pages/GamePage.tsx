@@ -1547,6 +1547,16 @@ export function GamePage({
                     color="bg-emerald-400"
                     icon={<Shield className="h-3 w-3" />}
                   />
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-300">Lives</span>
+                    <span className="flex gap-1">
+                      {Array.from({ length: snap.maxLives }).map((_, li) => (
+                        <span key={li} className={li < snap.livesLeft ? 'text-rose-400' : 'text-slate-700'}>
+                          ♥
+                        </span>
+                      ))}
+                    </span>
+                  </div>
                   <StatBar
                     label="Fuel"
                     value={Math.round((snap.fuel / Math.max(1, snap.maxFuel)) * 100)}
@@ -2768,11 +2778,51 @@ export function GamePage({
                 {Math.max(0, Math.round(snap.trailLengthMeters - snap.distanceMeters))} m from the finish - one more try!
               </p>
             )}
-            <p className="mt-2 text-xs text-slate-400 tabular-nums">
-              {playerName} · {snap.score} pts
-              {snap.mode === 'jungle_expedition' ? ` · ${snap.distanceMeters}m · +${snap.coinsEarned} Coins` : ''} · +
-              {snap.xpEarned + 25} XP · {formatDuration(snap.elapsedSec)}
-            </p>
+            <div className="mt-3 rounded-xl border border-white/10 bg-slate-950/70 p-3">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">{playerName}</div>
+              <div className="text-4xl font-black tabular-nums text-amber-300">{snap.score}</div>
+              <div className="text-[11px] text-slate-400">points</div>
+              <div className="mt-2 grid grid-cols-3 gap-1.5 text-[11px] tabular-nums">
+                {(snap.mode === 'jungle_expedition'
+                  ? [
+                      ['Distance', `${snap.distanceMeters} m`],
+                      ['Coins', `+${snap.coinsEarned}`],
+                      ['XP', `+${snap.xpEarned + 25}`],
+                      ['Photos', `${snap.photosTaken}`],
+                      ['Collisions', `${snap.maxLives - snap.livesLeft}/${snap.maxLives}`],
+                      ['Time', formatDuration(snap.elapsedSec)],
+                    ]
+                  : [
+                      ['XP', `+${snap.xpEarned + 25}`],
+                      ['Time', formatDuration(snap.elapsedSec)],
+                      ['Conservation', `${snap.conservationScore}%`],
+                    ]
+                ).map(([k, v]) => (
+                  <div key={k} className="rounded-lg bg-white/5 px-1.5 py-1.5">
+                    <div className="text-slate-400">{k}</div>
+                    <div className="font-bold text-white">{v}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={handleRestart}
+                className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 py-2.5 text-sm font-bold text-slate-950 hover:bg-emerald-400"
+              >
+                <RotateCcw className="h-4 w-4" />
+                {snap.mode === 'jungle_expedition' ? 'Run again' : t.tryAgain}
+              </button>
+              <button
+                type="button"
+                onClick={handleBackToSetup}
+                className="flex items-center justify-center gap-1.5 rounded-xl border border-white/15 py-2.5 text-sm font-semibold text-slate-200 hover:bg-white/5"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                {t.habitatPicker}
+              </button>
+            </div>
             {snap.mode === 'jungle_expedition' && runPhotos.length > 0 && (
               <div className="mt-2.5 flex gap-1.5 overflow-x-auto pb-1">
                 {runPhotos.slice(0, 5).map((ph) => (
@@ -2819,24 +2869,6 @@ export function GamePage({
                 Save Your Coins &amp; Progress — Create Free Account
               </button>
             )}
-            <div className="mt-6 grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={handleRestart}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 py-2.5 text-sm font-bold text-slate-950 hover:bg-emerald-400"
-              >
-                <RotateCcw className="h-4 w-4" />
-                {snap.mode === 'jungle_expedition' ? 'Run again' : t.tryAgain}
-              </button>
-              <button
-                type="button"
-                onClick={handleBackToSetup}
-                className="flex items-center justify-center gap-1.5 rounded-xl border border-white/15 py-2.5 text-sm font-semibold text-slate-200 hover:bg-white/5"
-              >
-                <ArrowLeft className="h-4 w-4" />
-                {t.habitatPicker}
-              </button>
-            </div>
             <button
               type="button"
               onClick={() => setShowFeedbackModal(true)}

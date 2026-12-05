@@ -601,6 +601,8 @@ export interface SimSnapshot {
   boostActive: boolean;
   checkpointsPassed: number;
   checkpointsTotal: number;
+  livesLeft: number;
+  maxLives: number;
   difficultyFactor: number;
   difficultyTier: 'Easy' | 'Medium' | 'Hard' | 'Expert';
   onRiskRoute: boolean;

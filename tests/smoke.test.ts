@@ -832,6 +832,7 @@ function runSmokeTests() {
   });
   const dynTrail = simDyn.layout.terrain.expeditionTrail!;
   const dynBefore = dynTrail.hazards.filter((h) => h.isDynamic).length;
+  simDyn.crashesTaken = -1000; // this test drives recklessly; do not end the run on 3 collisions
 
   // Drive continuously with aggressive steering to verify strict on-track bounds + automatic spawner
   for (let i = 0; i < 120; i++) {

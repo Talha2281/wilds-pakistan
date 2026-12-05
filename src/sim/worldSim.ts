@@ -252,6 +252,8 @@ export class GameSimulation {
   public xCountBest = 1;
   public crashTimer = 0;
   public rescuesLeft = 1;
+  public crashesTaken = 0;
+  public maxCrashes = 3;
   public crashDirection: 1 | -1 = 1;
   public crashRecoveryGrace = 0;
   public vehicleFlipped = false;
@@ -292,6 +294,7 @@ export class GameSimulation {
     this.xpEarned = options.initialRunXp ?? 0;
     this.isDailyExpedition = Boolean(options.isDailyExpedition);
     this.isFirstRun = Boolean(options.isFirstRun);
+    if (this.isFirstRun) this.maxCrashes = 4; // gentler first run
     this.seed = options.seed ?? generateEntropySeed();
     this.phase = options.startPlaying ? 'playing' : 'intro';
 
@@ -1406,7 +1409,9 @@ export class GameSimulation {
 
   private damageVehicle(amount: number, reason: string): void {
     if (this.keepExploring || this.mode !== 'jungle_expedition') return;
+    this.crashesTaken += 1;
     this.vehicleHealth = Math.max(0, this.vehicleHealth - amount);
+    if (this.crashesTaken >= this.maxCrashes) this.vehicleHealth = 0; // 3 collisions = out
     this.health = Math.round((this.vehicleHealth / this.maxVehicleHealth) * 100);
     this.damageTaken += amount;
     this.playerHurtTimer = 0.65;
@@ -1794,6 +1799,10 @@ export class GameSimulation {
         this.checkpointsPassed += 1;
         this.trackCoinsCollected += 15;
         this.fuel = Math.min(this.maxFuel, this.fuel + 10);
+        if (this.crashesTaken > 0) {
+          this.crashesTaken -= 1; // every checkpoint gate wins back one life
+          this.vehicleHealth = Math.min(this.maxVehicleHealth, this.vehicleHealth + this.maxVehicleHealth * 0.2);
+        }
         this.bumpXCount(1, 120, `${cp.label} +15 Coins`);
         this.pendingEvents.push({ type: 'checkpoint', label: cp.label });
       }
@@ -1868,6 +1877,42 @@ export class GameSimulation {
         const dmg = Math.max(5, Math.round(14 * stats.damageMitigation));
         this.playerSpeed *= 0.45;
         this.damageVehicle(dmg, `${npc.name} rammed your vehicle! Press E to Honk`);
+      }
+    }
+
+    // 7. Solid wildlife: vehicles never drive through animals standing on the road
+    for (const npc of this.layout.npcs) {
+      if (npc.isBlockingPath) continue;
+      if (npc.species === 'river_fish' || npc.species === 'indus_dolphin_npc') continue;
+      // Wildlife near the road spots the vehicle and bolts clear of the track, so crossings feel natural.
+      {
+        const ahead = npc.z - this.playerZ;
+        if (ahead > -4 && ahead < 38 && this.playerSpeed > 2) {
+          const ns0 = sampleTrailAtZ(npc.z, trail);
+          const off = npc.x - ns0.centerX;
+          const clear = ns0.halfWidth + 4.5;
+          if (Math.abs(off) < clear) {
+            const dir = off === 0 ? 1 : Math.sign(off);
+            npc.x += dir * Math.min(clear - Math.abs(off), 7.5 * dt);
+          }
+        }
+      }
+      const dx = this.playerX - npc.x;
+      const dz = this.playerZ - npc.z;
+      const dd = Math.hypot(dx, dz);
+      if (dd < 2.4 && this.jumpHeightOffset < 0.6) {
+        if (this.crashRecoveryGrace <= 0 && this.crashTimer <= 0 && Math.abs(this.playerSpeed) > 1.5) {
+          this.triggerVehicleCrash(
+            Math.max(6, Math.round(12 * stats.damageMitigation)),
+            `Hit a ${npc.name}`,
+            npc.x,
+            false,
+          );
+        }
+        const push = (2.4 - dd) + 0.05;
+        const inv = dd > 0.01 ? 1 / dd : 0;
+        this.playerX += (dd > 0.01 ? dx * inv : 1) * push;
+        this.playerZ += dz * inv * push;
       }
     }
 
@@ -3580,7 +3625,7 @@ export class GameSimulation {
 
   private checkVictoryOrDefeat(): void {
     if (this.mode === 'jungle_expedition' && !this.keepExploring) {
-      if ((this.vehicleHealth <= 0 || this.fuel <= 0) && this.rescuesLeft > 0) {
+      if (this.vehicleHealth > 0 && this.fuel <= 0 && this.rescuesLeft > 0) {
         // Ranger Rescue Team: one free repair & refuel so a single mistake never ends a good run.
         this.rescuesLeft -= 1;
         this.vehicleHealth = Math.max(this.vehicleHealth, this.maxVehicleHealth * 0.55);
@@ -3599,7 +3644,9 @@ export class GameSimulation {
         this.failReason =
           this.fuel <= 0
             ? 'Out of Fuel on the Wilderness Trail'
-            : 'Vehicle Hull Wrecked by Trail Hazards';
+            : this.crashesTaken >= this.maxCrashes
+              ? 'Out after 3 collisions — drive around obstacles!'
+              : 'Vehicle Hull Wrecked by Trail Hazards';
         this.computeExpeditionRewards(false);
         this.awardRunXp(Math.round(this.distanceMeters * 0.04) + this.photosTaken * 15);
         this.pendingEvents.push({ type: 'game_over' });
@@ -3795,6 +3842,8 @@ export class GameSimulation {
       boostActive: this.boostTimer > 0,
       checkpointsPassed: this.checkpointsPassed,
       checkpointsTotal: this.checkpointsTotal,
+      livesLeft: Math.max(0, this.maxCrashes - this.crashesTaken),
+      maxLives: this.maxCrashes,
       difficultyFactor: this.getProgressiveDifficulty().difficultyFactor,
       difficultyTier: this.getProgressiveDifficulty().tier,
       onRiskRoute: this.onRiskRoute,
