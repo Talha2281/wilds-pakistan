@@ -233,6 +233,19 @@ function buildTerrainMesh(
           _road.multiplyScalar(rut);
           _color.lerp(_road, t * 0.92);
         }
+        // Risk-shortcut detours are real drivable roads too, so paint them as well.
+        for (const rr of trail.riskRoutes ?? []) {
+          if (z < rr.startZ - 6 || z > rr.endZ + 6) continue;
+          const bIn = Math.min(1, Math.max(0, (z - (rr.startZ - 6)) / 14));
+          const bOut = Math.min(1, Math.max(0, (rr.endZ + 6 - z) / 14));
+          const rdx = Math.abs(x - (ts.centerX + rr.offsetX * Math.min(bIn, bOut)));
+          const redge = rr.halfWidth * 0.95;
+          const rt = 1 - THREE.MathUtils.smoothstep(rdx, redge * 0.8, redge * 1.12);
+          if (rt > 0) {
+            _road.set(roadTint).multiplyScalar(0.92);
+            _color.lerp(_road, rt * 0.9);
+          }
+        }
       }
     }
 

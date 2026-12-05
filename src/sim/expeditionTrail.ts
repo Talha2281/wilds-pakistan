@@ -645,7 +645,8 @@ export function sampleTrailAtZ(z: number, trail: ExpeditionTrailData): TrailSamp
   const p0 = pts[i0];
   const p1 = pts[i1];
   const centerX = p0.x + (p1.x - p0.x) * smooth;
-  const elevation = p0.elev + (p1.elev - p0.elev) * smooth;
+  // Roads are never allowed to dip under the river/lake water plane (WATER_LEVEL = -0.35).
+  const elevation = Math.max(0.2, p0.elev + (p1.elev - p0.elev) * smooth);
   const hw0 = p0.halfWidth ?? 4.65;
   const hw1 = p1.halfWidth ?? 4.65;
   const interpHalfWidth = hw0 + (hw1 - hw0) * smooth;

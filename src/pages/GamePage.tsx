@@ -64,7 +64,6 @@ import { AuthAccount, syncCurrentAccountXp } from '../data/auth';
 import { BIOMES, BIOME_LIST } from '../data/biomes';
 import { getConservationEnding, loadConservationMap } from '../data/conservation';
 import { getDailyExpedition, getWeeklyChallenge } from '../data/dailyExpedition';
-import { shouldPromptForFeedback } from '../data/feedback';
 import { COPY, useLanguage } from '../data/i18n';
 import { loadSavedPhotos, saveCapturedPhoto } from '../data/photos';
 import {
@@ -534,21 +533,19 @@ export function GamePage({
         } else if (ev.type === 'victory') {
           soundEngine.playSfx('victory');
           if (simRef.current) persistRunRecord(simRef.current.getSnapshot(), true);
-          if (!feedbackPromptedRunRef.current && shouldPromptForFeedback(account?.email || playerName)) {
-            feedbackPromptedRunRef.current = true;
-            window.setTimeout(() => setShowFeedbackModal(true), 1200);
-          }
+          // The results screen stays on top; players can open feedback manually from it.
         } else if (ev.type === 'game_over') {
           if (simRef.current) persistRunRecord(simRef.current.getSnapshot(), false);
-          if (!feedbackPromptedRunRef.current && shouldPromptForFeedback(account?.email || playerName)) {
-            feedbackPromptedRunRef.current = true;
-            window.setTimeout(() => setShowFeedbackModal(true), 1200);
-          }
+          // The results screen stays on top; players can open feedback manually from it.
         }
       }
     },
     [account?.email, animalId, biomeId, mode, playerName, persistRunRecord],
   );
+
+  // Keep the latest event handler in a ref so results/progress updates never rebuild (and reset) the running sim.
+  const handleEventsRef = useRef(handleEvents);
+  handleEventsRef.current = handleEvents;
 
   // Main 3D Simulation + Scene Lifecycle
   useEffect(() => {
@@ -623,7 +620,7 @@ export function GamePage({
             soundEngine.stopVehicleEngine();
           }
         },
-        onEvents: (evs) => handleEvents(evs),
+        onEvents: (evs) => handleEventsRef.current(evs),
       },
       false,
       equippedSkin,
@@ -720,7 +717,6 @@ export function GamePage({
     coopSquadMode,
     coopSeedOverride,
     playerName,
-    handleEvents,
   ]);
 
   const handleLaunchRun = (e?: React.FormEvent) => {
